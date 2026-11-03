@@ -1,0 +1,947 @@
+window.__ModuleLoader__.load({
+	id: 'dsh-terminal-appearance',
+	factory: (require) => {
+		var module = { exports: {} }
+		var exports = module.exports
+		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+
+		const React = require('react')
+		const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+
+		const h = React.createElement
+
+		const PACKAGE_ID = 'dsh-terminal-appearance'
+
+		const TAB_KIND = 'terminal'
+
+		const NS = 'terminalAppearance'
+
+		const STORAGE_KEY = 'dsh.terminalAppearance.v1'
+
+		const NERD_FONT_FAMILY = 'DSH Nerd Font Symbols'
+
+		const NERD_FONT_URL = '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'
+
+		const FALLBACK_FONT_STACK = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+
+		const NERD_FONT_SAMPLE = '\uE0B0 \uF015 \uE718 \uF121 \uF17C \uE5FF \uF10B \uE70F'
+
+		const ANSI_KEYS = [
+			'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+			'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue',
+			'brightMagenta', 'brightCyan', 'brightWhite',
+		]
+
+		const COLOR_SCHEMES = __COLOR_SCHEMES__
+		const SCHEME_BY_ID = new Map(COLOR_SCHEMES.map((scheme) => [scheme.id, scheme]))
+
+		function injectStyle(name, css) {
+			if (typeof document === 'undefined') return
+			const tagId = `${PACKAGE_ID}/${name}`
+			if (document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) !== null) return
+			const tag = document.createElement('style')
+			tag.dataset.plugin = PACKAGE_ID
+			tag.dataset.pluginCss = tagId
+			tag.textContent = css
+			document.head.appendChild(tag)
+		}
+
+		const TERMINAL_CSS = `
+@font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("truetype");font-weight:normal;font-style:normal;font-display:swap}
+.dta_root{box-sizing:border-box;height:100%;min-height:0;color:var(--dsw-alias-label-primary);flex-direction:column;flex:1;padding-top:8px;font-size:13px;display:flex}
+.dta_screen{min-width:0;min-height:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);flex:1;padding:8px;overflow:hidden}
+.dta_screen .xterm{height:100%}
+.dta_screen .xterm-viewport{background:var(--dta-terminal-bg,var(--dsw-alias-bg-base))}
+.dta_status{background:var(--dsw-alias-bg-l2);flex-wrap:wrap;align-items:center;gap:8px;padding:5px 12px;display:flex}
+.dta_error{overflow-wrap:anywhere;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-l2);margin:0;padding:10px 12px}
+.dta_empty{text-align:center;flex-direction:column;flex:1;justify-content:center;align-items:center;gap:16px;min-height:0;padding:24px;display:flex;overflow:auto}
+.dta_emptyMessage{overflow-wrap:anywhere;max-width:28ch;margin:0;line-height:1.6}
+.dta_actionIcon{display:flex}
+.dta_screen .xterm-cursor{opacity:1}
+.dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-block{background-color:var(--terminal-cursor);color:var(--terminal-cursor-accent)}
+.dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-block:not(.xterm-cursor-blink){background-color:var(--terminal-cursor)!important;color:var(--terminal-cursor-accent)!important}
+.dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-outline{outline-color:var(--terminal-cursor)}
+.dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-bar{box-shadow:1px 0 0 var(--terminal-cursor) inset}
+.dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline{border-bottom-color:var(--terminal-cursor)}
+.dta_screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block.xterm-cursor-blink{animation:1s step-end infinite dta_terminal-cursor-blink}
+@keyframes dta_terminal-cursor-blink{0%{background-color:var(--terminal-cursor);color:var(--terminal-cursor-accent)}50%{background-color:var(--terminal-cursor-cell-background);color:var(--terminal-cursor-cell-foreground)}}
+.dta_settingsRow{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:center;gap:24px;padding:16px 0;display:flex}
+.dta_settingsText{flex-direction:column;flex:1;gap:4px;min-width:0;display:flex}
+.dta_settingsTitle{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}
+.dta_settingsDesc{color:var(--dsw-alias-label-tertiary);font-size:12px;font-weight:400;line-height:18px}
+.dta_preview{font-family:"${NERD_FONT_FAMILY}",monospace;font-size:16px;line-height:22px;letter-spacing:2px;color:var(--dsw-alias-label-secondary)}
+.dta_settingsControls{align-items:center;gap:16px;flex-wrap:wrap;justify-content:flex-end;display:flex}
+.dta_field{align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12px;display:inline-flex}
+.dta_select{border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;height:32px;padding:0 8px;outline:none}
+.dta_select:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.dta_toggle{align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12px;display:inline-flex}
+`
+
+		injectStyle('xterm.css', __XTERM_CSS__)
+		injectStyle('app.css', TERMINAL_CSS)
+
+		const zh = {
+			title: '终端',
+			new: '新建终端',
+			description: '在会话工作区运行命令',
+			loading: '正在读取终端环境…',
+			creating: '正在启动…',
+			connecting: '正在连接…',
+			disconnected: '连接已断开。',
+			reconnect: '重新连接',
+			readonly: '此页面当前只读。',
+			control: '接管输入',
+			closed: '终端已关闭。',
+			exited: '进程已退出（{code}）',
+			failed: '终端错误：{message}',
+			rename: '终端名称',
+			unavailable: '不可用',
+			retry: '重试',
+			missingTerminal: '此终端已不存在，请新建终端。',
+			recoveryFailed: '恢复终端失败：{message}',
+			inputFull: '输入缓冲区已满，请重新连接后重试。',
+			attachmentEnded: '终端连接已结束，请重新连接。',
+			invalidOutput: '终端画面传输异常，请重新连接。',
+			terminalLimit: '终端数量已达上限，请关闭不用的终端后重试。已退出的终端也计入数量。',
+			appearanceTitle: '终端外观',
+			appearanceDescription:
+				'右侧终端的配色方案与 Nerd Font 图标。终端字体与字号可在「字体」设置中单独调整；本插件会自动在字体栈末尾追加 Nerd Font 符号字体，让 Powerline、Devicons 等图标正常显示。',
+			schemeLabel: '配色方案',
+			schemeAuto: '跟随界面（DSH 默认）',
+			schemeSolarizedDark: 'Solarized 深色',
+			schemeSolarizedLight: 'Solarized 浅色',
+			schemeDracula: 'Dracula',
+			schemeNord: 'Nord',
+			schemeGruvboxDark: 'Gruvbox 深色',
+			schemeOneDark: 'One Dark',
+			schemeTokyoNight: 'Tokyo Night',
+			schemeGithubDark: 'GitHub 深色',
+			schemeGithubLight: 'GitHub 浅色',
+			schemeCatppuccinMocha: 'Catppuccin Mocha',
+			schemeEverforestDark: 'Everforest 深色',
+			schemeAyuMirage: 'Ayu Mirage',
+			nerdFont: 'Nerd Font 图标',
+			previewLabel: 'Nerd Font 预览',
+		}
+
+		const en = {
+			title: 'Terminal',
+			new: 'New terminal',
+			description: 'Run commands in the Session workspace',
+			loading: 'Reading terminal environment…',
+			creating: 'Starting…',
+			connecting: 'Connecting…',
+			disconnected: 'Disconnected.',
+			reconnect: 'Reconnect',
+			readonly: 'This view is read-only.',
+			control: 'Take control',
+			closed: 'Terminal closed.',
+			exited: 'Process exited ({code})',
+			failed: 'Terminal error: {message}',
+			rename: 'Terminal name',
+			unavailable: 'Unavailable',
+			retry: 'Retry',
+			missingTerminal: 'This terminal no longer exists. Open a new terminal.',
+			recoveryFailed: 'Terminal recovery failed: {message}',
+			inputFull: 'The input buffer is full. Reconnect and try again.',
+			attachmentEnded: 'The terminal connection ended. Reconnect to continue.',
+			invalidOutput: 'The terminal screen could not be received. Reconnect to recover it.',
+			terminalLimit:
+				'The terminal limit has been reached. Close unused terminals and try again. Exited terminals also count toward the limit.',
+			appearanceTitle: 'Terminal appearance',
+			appearanceDescription:
+				'Color scheme and Nerd Font glyphs for the right Sidebar terminal. Set the terminal font and size under Font; this plugin appends a bundled Nerd Font symbols face to the terminal font stack so Powerline, Devicons and similar glyphs render.',
+			schemeLabel: 'Color scheme',
+			schemeAuto: 'Follow interface (DSH default)',
+			schemeSolarizedDark: 'Solarized Dark',
+			schemeSolarizedLight: 'Solarized Light',
+			schemeDracula: 'Dracula',
+			schemeNord: 'Nord',
+			schemeGruvboxDark: 'Gruvbox Dark',
+			schemeOneDark: 'One Dark',
+			schemeTokyoNight: 'Tokyo Night',
+			schemeGithubDark: 'GitHub Dark',
+			schemeGithubLight: 'GitHub Light',
+			schemeCatppuccinMocha: 'Catppuccin Mocha',
+			schemeEverforestDark: 'Everforest Dark',
+			schemeAyuMirage: 'Ayu Mirage',
+			nerdFont: 'Nerd Font icons',
+			previewLabel: 'Nerd Font preview',
+		}
+
+		const DEFAULT_APPEARANCE = Object.freeze({ scheme: 'auto', nerdFont: true })
+
+		function normalizeAppearance(raw) {
+			const value = raw !== null && typeof raw === 'object' ? raw : {}
+			const scheme =
+				typeof value.scheme === 'string' && (value.scheme === 'auto' || SCHEME_BY_ID.has(value.scheme))
+					? value.scheme
+					: DEFAULT_APPEARANCE.scheme
+			return { scheme, nerdFont: value.nerdFont !== false }
+		}
+
+		function readAppearance() {
+			try {
+				const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
+				if (raw !== null && raw !== undefined) return normalizeAppearance(JSON.parse(raw))
+			} catch {
+
+			}
+			return DEFAULT_APPEARANCE
+		}
+
+		let appearance = readAppearance()
+		const appearanceListeners = new Set()
+
+		function getAppearance() {
+			return appearance
+		}
+
+		function subscribeAppearance(listener) {
+			appearanceListeners.add(listener)
+			return () => appearanceListeners.delete(listener)
+		}
+
+		function setAppearance(patch) {
+			const next = normalizeAppearance({ ...appearance, ...patch })
+			if (next.scheme === appearance.scheme && next.nerdFont === appearance.nerdFont) return
+			appearance = Object.freeze(next)
+			try {
+				globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(appearance))
+			} catch {
+
+			}
+			for (const listener of [...appearanceListeners]) listener()
+		}
+
+		function useAppearance() {
+			return React.useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance)
+		}
+
+		function hexToRgb(hex) {
+			const normalized = hex.length === 4 ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}` : hex
+			return [
+				Number.parseInt(normalized.slice(1, 3), 16),
+				Number.parseInt(normalized.slice(3, 5), 16),
+				Number.parseInt(normalized.slice(5, 7), 16),
+			]
+		}
+
+		function cssChannels(color) {
+			const value = String(color).trim()
+			if (value.startsWith('#') && [4, 5, 7, 9].includes(value.length)) return hexToRgb(value)
+			const parts = value.match(/[\d.]+/gu)?.map(Number)
+			return parts !== undefined && parts.length >= 3 ? parts : undefined
+		}
+
+		function blendHex(foreground, background, alpha) {
+			const fg = cssChannels(foreground) ?? [0, 0, 0]
+			const bg = cssChannels(background) ?? [0, 0, 0]
+			const channels = fg.slice(0, 3).map((channel, index) => Math.round(channel * alpha + bg[index] * (1 - alpha)))
+			return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+		}
+
+		function opaqueColor(color, background) {
+			const channels = cssChannels(color)
+			if (channels === undefined || channels.length < 3) return background()
+			const alpha = channels[3] ?? 1
+			if (alpha === 1) return `rgb(${channels.slice(0, 3).map(Math.round).join(', ')})`
+			const surface = cssChannels(background()) ?? [0, 0, 0]
+			return `#${channels
+				.slice(0, 3)
+				.map((channel, index) =>
+					Math.round(channel * alpha + surface[index] * (1 - alpha))
+						.toString(16)
+						.padStart(2, '0'),
+				)
+				.join('')}`
+		}
+
+		function buildTheme(scheme, host) {
+			if (scheme !== null && scheme !== undefined) {
+				const theme = {
+					background: scheme.bg,
+					foreground: scheme.fg,
+					cursor: scheme.cursor ?? scheme.fg,
+					cursorAccent: scheme.bg,
+					selectionBackground: scheme.selectionBg ?? blendHex(scheme.fg, scheme.bg, 0.25),
+					selectionForeground: scheme.fg,
+				}
+				for (let index = 0; index < ANSI_KEYS.length; index += 1) theme[ANSI_KEYS[index]] = scheme.ansi[index]
+				return theme
+			}
+			const style = globalThis.getComputedStyle(host)
+			const background = opaqueColor(style.backgroundColor, () => '#151517')
+			const foreground = opaqueColor(style.color, () => '#e6e6e6')
+			return {
+				background,
+				foreground,
+				cursor: foreground,
+				cursorAccent: background,
+				selectionBackground: blendHex(foreground, background, 0.3),
+				selectionForeground: foreground,
+			}
+		}
+
+		function terminalFontFamily(userList, nerdFont) {
+			const parts = []
+			if (typeof userList === 'string' && userList.trim() !== '') parts.push(userList)
+			if (nerdFont) parts.push(`"${NERD_FONT_FAMILY}"`)
+			parts.push(FALLBACK_FONT_STACK)
+			return parts.join(', ')
+		}
+
+		let xtermModule
+		let xtermPromise
+
+		function loadXterm() {
+			xtermPromise ??= require
+				.async('./client.xterm.js')
+				.then((loaded) => {
+					xtermModule = loaded
+					return loaded
+				})
+				.catch((error) => {
+					xtermPromise = undefined
+					throw error
+				})
+			return xtermPromise
+		}
+
+		function useXterm() {
+			const [loaded, setLoaded] = React.useState(xtermModule)
+			React.useEffect(() => {
+				if (loaded !== undefined) return undefined
+				let alive = true
+				loadXterm().then(
+					(value) => {
+						if (alive) setLoaded(value)
+					},
+					(error) => {
+
+						console.error('[terminal-appearance] failed to load the xterm chunk', error)
+					},
+				)
+				return () => {
+					alive = false
+				}
+			}, [loaded])
+			return loaded
+		}
+
+		function proposeDimensions(terminal) {
+			if (terminal?.element === undefined || terminal.element.parentElement === null) return undefined
+			const dimensions = terminal._core?._renderService?.dimensions
+			if (dimensions === undefined) return undefined
+			if (dimensions.css.cell.width === 0 || dimensions.css.cell.height === 0) return undefined
+			const scrollbarWidth = terminal.options.scrollback === 0 ? 0 : terminal.options.overviewRuler?.width || 14
+			const parentStyle = globalThis.getComputedStyle(terminal.element.parentElement)
+			const style = globalThis.getComputedStyle(terminal.element)
+			const height = Number.parseInt(parentStyle.getPropertyValue('height'), 10)
+			const width = Math.max(0, Number.parseInt(parentStyle.getPropertyValue('width'), 10))
+			if (!Number.isFinite(height) || !Number.isFinite(width)) return undefined
+			const paddingHeight =
+				Number.parseInt(style.getPropertyValue('padding-top'), 10) +
+				Number.parseInt(style.getPropertyValue('padding-bottom'), 10)
+			const paddingWidth =
+				Number.parseInt(style.getPropertyValue('padding-right'), 10) +
+				Number.parseInt(style.getPropertyValue('padding-left'), 10)
+			return {
+				cols: Math.max(
+					2,
+					Math.floor((width - paddingWidth - scrollbarWidth) / dimensions.css.cell.width),
+				),
+				rows: Math.max(1, Math.floor((height - paddingHeight) / dimensions.css.cell.height)),
+			}
+		}
+
+		function fitScreen(terminal, state, model) {
+			const dimensions = proposeDimensions(terminal)
+			const environment = state.environment
+			if (dimensions === undefined || environment === undefined) return
+			const cols = Math.min(dimensions.cols, environment.maxCols)
+			const rows = Math.min(dimensions.rows, environment.maxRows)
+			if (cols < 2 || rows < 1) return
+			terminal.resize(cols, rows)
+			model.resize(cols, rows)
+		}
+
+		function observeTerminalCursor(terminal, host, preferredCursor) {
+			return terminal.onRender(() => {
+				const cursor = host.querySelector('.xterm-cursor')
+				if (cursor === null) return
+				cursor.classList.remove('xterm-cursor')
+				let background
+				let foreground
+				try {
+					const style = globalThis.getComputedStyle(cursor)
+					foreground = style.color
+					background = opaqueColor(
+						style.backgroundColor,
+						() => globalThis.getComputedStyle(host.querySelector('.xterm-scrollable-element')).backgroundColor,
+					)
+				} finally {
+					cursor.classList.add('xterm-cursor')
+				}
+				const preferred = opaqueColor(preferredCursor(), () => background)
+				const backgroundLuminance = luminance(background)
+				const preferredLuminance = luminance(preferred)
+				const contrast =
+					(Math.max(backgroundLuminance, preferredLuminance) + 0.05) /
+					(Math.min(backgroundLuminance, preferredLuminance) + 0.05)
+				const fill = contrast >= 3 ? preferred : backgroundLuminance > 0.179 ? '#000000' : '#ffffff'
+				host.style.setProperty('--terminal-cursor', fill)
+				host.style.setProperty('--terminal-cursor-accent', luminance(fill) > 0.179 ? '#000000' : '#ffffff')
+				host.style.setProperty('--terminal-cursor-cell-background', background)
+				host.style.setProperty('--terminal-cursor-cell-foreground', foreground)
+			})
+		}
+
+		function luminance(color) {
+			const channels = cssChannels(color)
+			if (channels === undefined) return 0
+			const [r, g, b] = channels.slice(0, 3).map((channel) => {
+				const value = channel / 255
+				return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+			})
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b
+		}
+
+		function TerminalScreen({ state, model, visible, label, theme }) {
+			const currentAppearance = useAppearance()
+			const xterm = useXterm()
+			const host = React.useRef(null)
+			const terminal = React.useRef(undefined)
+			const lastRevision = React.useRef(0)
+			const live = React.useRef({ state, visible })
+			live.current = { state, visible }
+
+			const scheme =
+				currentAppearance.scheme === 'auto' ? undefined : SCHEME_BY_ID.get(currentAppearance.scheme)
+			const fontFamily = terminalFontFamily(theme.fontFamilies.terminal, currentAppearance.nerdFont)
+			const fontSize = theme.fontSizes.terminal
+			const latest = React.useRef({ scheme, fontFamily, fontSize, cursor: '#ffffff' })
+			latest.current = { scheme, fontFamily, fontSize, cursor: latest.current.cursor }
+
+			const applyTheme = React.useRef(() => {})
+
+			React.useLayoutEffect(() => {
+				if (xterm === undefined || host.current === null) return undefined
+				const node = host.current
+				const emulator = new xterm.Terminal({
+					minimumContrastRatio: 4.5,
+					cursorBlink: true,
+					fontSize: latest.current.fontSize,
+					fontFamily: latest.current.fontFamily,
+					scrollback: live.current.state.environment?.scrollback ?? 0,
+				})
+				emulator.open(node)
+				terminal.current = emulator
+				lastRevision.current = 0
+
+				applyTheme.current = () => {
+					const palette = latest.current.scheme
+					if (palette === undefined) {
+						node.style.background = ''
+						node.style.color = ''
+						node.style.removeProperty('--dta-terminal-bg')
+					} else {
+						node.style.background = palette.bg
+						node.style.color = palette.fg
+						node.style.setProperty('--dta-terminal-bg', palette.bg)
+					}
+					const nextTheme = buildTheme(palette, node)
+					latest.current.cursor = nextTheme.cursor
+					emulator.options.theme = nextTheme
+				}
+				applyTheme.current()
+
+				const input = emulator.onData((data) => model.write(data))
+				const cursor = observeTerminalCursor(emulator, node, () => latest.current.cursor)
+
+				const measure = () => {
+					const liveState = live.current
+					if (!liveState.visible || !liveState.state.writable) return
+					if (node.clientWidth === 0 || node.clientHeight === 0) return
+					fitScreen(emulator, liveState.state, model)
+				}
+				const observer = new ResizeObserver(measure)
+				observer.observe(node)
+
+				if (globalThis.document?.fonts !== undefined) {
+					globalThis.document.fonts
+						.load(`16px "${NERD_FONT_FAMILY}"`)
+						.then(() => {
+
+							const family = emulator.options.fontFamily
+							emulator.options.fontFamily = `${family}, sans-serif`
+							emulator.options.fontFamily = family
+							emulator.refresh(0, Math.max(0, emulator.rows - 1))
+						})
+						.catch(() => {})
+				}
+
+				return () => {
+					observer.disconnect()
+					input.dispose()
+					cursor.dispose()
+					emulator.dispose()
+					terminal.current = undefined
+					applyTheme.current = () => {}
+				}
+			}, [xterm, model])
+
+			React.useLayoutEffect(() => {
+				const emulator = terminal.current
+				if (emulator === undefined || host.current === null) return
+				const fontChanged =
+					emulator.options.fontFamily !== fontFamily || emulator.options.fontSize !== fontSize
+				emulator.options.fontFamily = fontFamily
+				emulator.options.fontSize = fontSize
+				applyTheme.current()
+				if (
+					fontChanged &&
+					live.current.visible &&
+					live.current.state.writable &&
+					host.current.clientWidth !== 0 &&
+					host.current.clientHeight !== 0
+				) {
+					fitScreen(emulator, live.current.state, model)
+				}
+			}, [fontFamily, fontSize, currentAppearance.scheme, currentAppearance.nerdFont, theme.revision, xterm, model])
+
+			React.useLayoutEffect(() => {
+				const emulator = terminal.current
+				const render = state.render
+				if (emulator === undefined || render === undefined || render.revision <= lastRevision.current) return
+				lastRevision.current = render.revision
+				if (render.frame.type === 'snapshot') {
+					emulator.reset()
+					emulator.resize(render.frame.info.cols, render.frame.info.rows)
+				}
+				emulator.write(render.frame.type === 'snapshot' ? render.frame.screen : render.frame.data, () => {
+					model.acknowledge(render.revision)
+				})
+			}, [state.render, xterm, model])
+
+			React.useLayoutEffect(() => {
+				const emulator = terminal.current
+				if (emulator === undefined) return
+				emulator.options.disableStdin = !state.writable
+				const node = host.current
+				if (visible && state.writable && node?.clientWidth !== 0 && node?.clientHeight !== 0) {
+					fitScreen(emulator, state, model)
+				} else if (state.info !== undefined && !state.writable) {
+					emulator.resize(state.info.cols, state.info.rows)
+				}
+			}, [visible, state.writable, state.info?.cols, state.info?.rows, xterm, model])
+
+			React.useEffect(() => {
+				terminal.current?.textarea?.setAttribute('aria-label', label)
+			}, [label, xterm])
+
+			React.useEffect(() => {
+				if (visible && state.writable) terminal.current?.focus()
+			}, [visible, state.writable, xterm])
+
+			return h('div', { className: 'dta_screen', ref: host })
+		}
+
+		function TerminalBody({ useTabInfo, useTerminal, useTheme, view, t }) {
+			const { tab } = useTabInfo()
+			const theme = useTheme((value) => value)
+			const model = view(tab.id)
+			const state = useTerminal(tab.id)
+
+			React.useEffect(() => model.mount(), [model])
+
+			if (state === undefined) return null
+
+			const newTerminal = h(
+				primitives.Button,
+				{
+					variant: 'primary',
+					size: state.issue === 'missingTerminal' ? 'md' : 'sm',
+					icon: h(
+						'span',
+						{ className: 'dta_actionIcon', 'aria-hidden': 'true' },
+						h(primitives.IconPlusOutlineRegular, {}),
+					),
+					onClick: () => {
+						tab.actions.openTab(TAB_KIND, { replaceTab: true })
+					},
+				},
+				t('new'),
+			)
+
+			if (state.issue === 'missingTerminal') {
+				return h(
+					'section',
+					{ className: 'dta_root', 'data-sidebar-terminal': true },
+					h(
+						'div',
+						{ className: 'dta_empty' },
+						h(
+							'svg',
+							{ width: '36', height: '36', viewBox: '0 0 28 28', fill: 'none', 'aria-hidden': 'true' },
+							h('rect', { x: '3', y: '5', width: '22', height: '19', rx: '3', fill: '#17191d' }),
+							h('path', {
+								d: 'm8 10 4 4-4 4M15 18h5',
+								stroke: '#fff',
+								strokeWidth: '1.7',
+								strokeLinecap: 'round',
+								strokeLinejoin: 'round',
+							}),
+						),
+						h('p', { className: 'dta_emptyMessage', role: 'alert' }, t('missingTerminal')),
+						newTerminal,
+					),
+				)
+			}
+
+			const error =
+				state.phase === 'disconnected'
+					? undefined
+					: state.issue === undefined
+						? state.error ?? state.info?.error
+						: t(state.issue)
+			let status
+			if (state.phase === 'idle' || state.phase === 'loading') status = t('loading')
+			else if (state.phase === 'creating' || state.phase === 'connecting' || state.phase === 'disconnected')
+				status = t(state.phase)
+			else if (state.info?.state === 'exited') status = t('exited', { code: String(state.info.exitCode ?? '—') })
+			else if (state.info?.state === 'failed') status = t('unavailable')
+			else if (state.phase === 'closed') status = t('closed')
+
+			const ended = state.info?.state === 'exited' || state.phase === 'closed'
+			const retry = !ended && (state.phase === 'failed' || state.phase === 'disconnected')
+			const readOnly = state.phase === 'connected' && state.info?.state === 'running' && !state.writable
+
+			const statusChildren = []
+			if (status !== undefined) statusChildren.push(status)
+			if (readOnly) {
+				statusChildren.push(
+					' ',
+					h(
+						primitives.Button,
+						{
+							variant: 'outline',
+							size: 'sm',
+							onClick: () => {
+								model.connect()
+							},
+						},
+						t('control'),
+					),
+				)
+			}
+			if (retry) {
+				statusChildren.push(
+					h(
+						primitives.Button,
+						{
+							variant: 'outline',
+							size: 'sm',
+							onClick: () => {
+								if (state.info === undefined) model.refresh()
+								else model.connect()
+							},
+						},
+						t(state.phase === 'disconnected' ? 'reconnect' : 'retry'),
+					),
+				)
+			}
+			if (ended) statusChildren.push(newTerminal)
+
+			return h(
+				'section',
+				{ className: 'dta_root', 'data-sidebar-terminal': true },
+				status !== undefined || retry || readOnly
+					? h('div', { className: 'dta_status', role: 'status' }, statusChildren)
+					: null,
+				state.info !== undefined
+					? h(TerminalScreen, {
+							state,
+							model,
+							visible: tab.visible,
+							label: t('title'),
+							theme,
+						})
+					: null,
+				error !== undefined ? h('p', { className: 'dta_error', role: 'alert' }, t('failed', { message: error })) : null,
+			)
+		}
+
+		function TerminalTitle({ useTabInfo, useTerminal, view, t }) {
+			const { tab } = useTabInfo()
+			const title = useTerminal(tab.id, (value) => value?.info?.title ?? value?.title) ?? tab.title
+			const [editing, setEditing] = React.useState(false)
+			const input = React.useRef(null)
+			const label = React.useRef(null)
+			const cancelled = React.useRef(false)
+
+			React.useLayoutEffect(() => {
+				if (editing) return undefined
+				const chip = label.current?.closest('[data-dockkit-tab], [data-dockkit-float-grip]')
+				const rename = (event) => {
+					event.stopPropagation()
+					cancelled.current = false
+					setEditing(true)
+				}
+				chip?.addEventListener('dblclick', rename)
+				return () => {
+					chip?.removeEventListener('dblclick', rename)
+				}
+			}, [editing])
+
+			React.useLayoutEffect(() => {
+				if (!editing) return
+				input.current?.focus()
+				input.current?.select()
+			}, [editing])
+
+			const icon = h(
+				'svg',
+				{ width: '16', height: '16', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', { d: 'M3 4L7 8L3 12', stroke: 'currentColor' }),
+				h('path', { d: 'M9 12H13', stroke: 'currentColor' }),
+			)
+
+			return h(
+				React.Fragment,
+				null,
+				icon,
+				editing
+					? h('input', {
+							ref: input,
+							className: 'dta_titleInput',
+							defaultValue: title,
+							maxLength: 120,
+							'aria-label': t('rename'),
+							onPointerDown: (event) => {
+								event.stopPropagation()
+							},
+							onClick: (event) => {
+								event.stopPropagation()
+							},
+							onDoubleClick: (event) => {
+								event.stopPropagation()
+							},
+							onBlur: (event) => {
+								setEditing(false)
+								const next = event.currentTarget.value.trim()
+								if (!cancelled.current && next !== '' && next !== title) view(tab.id).rename(next)
+							},
+							onKeyDown: (event) => {
+								event.stopPropagation()
+								if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+								if (event.key === 'Escape') {
+									cancelled.current = true
+									event.currentTarget.blur()
+								} else if (event.key === 'Enter') {
+									event.currentTarget.blur()
+								}
+							},
+						})
+					: h('span', { ref: label, className: 'dta_title' }, title),
+			)
+		}
+
+		function TerminalAppearanceRow({ t }) {
+			const current = useAppearance()
+			const schemeOptions = [
+				{ id: 'auto', label: t('schemeAuto') },
+				...COLOR_SCHEMES.map((scheme) => ({
+					id: scheme.id,
+					label: schemeLabel(scheme.id, t),
+				})),
+			]
+			return h(
+				'div',
+				{ className: 'dta_settingsRow' },
+				h(
+					'div',
+					{ className: 'dta_settingsText' },
+					h('div', { className: 'dta_settingsTitle' }, t('appearanceTitle')),
+					h('div', { className: 'dta_settingsDesc' }, t('appearanceDescription')),
+					h(
+						'div',
+						{
+							className: 'dta_preview',
+							role: 'img',
+							'aria-label': t('previewLabel'),
+							title: t('previewLabel'),
+						},
+						NERD_FONT_SAMPLE,
+					),
+				),
+				h(
+					'div',
+					{ className: 'dta_settingsControls' },
+					h(
+						'label',
+						{ className: 'dta_field' },
+						h('span', null, t('schemeLabel')),
+						h(
+							'select',
+							{
+								className: 'dta_select',
+								value: current.scheme,
+								onChange: (event) => setAppearance({ scheme: event.currentTarget.value }),
+							},
+							schemeOptions.map((option) => h('option', { key: option.id, value: option.id }, option.label)),
+						),
+					),
+					h(
+						'label',
+						{ className: 'dta_toggle' },
+						h('span', null, t('nerdFont')),
+						h(primitives.Switch, {
+							checked: current.nerdFont,
+							label: t('nerdFont'),
+							onChange: (next) => setAppearance({ nerdFont: next }),
+						}),
+					),
+				),
+			)
+		}
+
+		function schemeLabel(id, t) {
+			const dictionaryKey = `scheme${id
+				.split('-')
+				.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+				.join('')}`
+			return dictionaryKey in zh || dictionaryKey in en ? t(dictionaryKey) : id
+		}
+
+		const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'webTerminals', 'theme']
+
+		function apply(ctx) {
+			const t = ctx.locale.bind(NS)
+
+			globalThis.document?.fonts?.load(`16px "${NERD_FONT_FAMILY}"`)?.catch(() => {})
+			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'terminal-appearance: copy')
+
+			const occurrence = (sessionId, key) =>
+				ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: key }).navigation.getSnapshot()
+			const targetParams = (sessionId, key) => occurrence(sessionId, key).params
+			const terminalId = (sessionId, key) => {
+				const params = targetParams(sessionId, key)
+				return params !== undefined && 'terminalId' in params ? params.terminalId : undefined
+			}
+			const view = (sessionId, key) => {
+				const params = targetParams(sessionId, key)
+				return ctx.webTerminals.view(
+					sessionId,
+					key,
+					occurrence(sessionId, key).address,
+					terminalId(sessionId, key),
+					params !== undefined && 'shellPath' in params ? params.shellPath : undefined,
+				)
+			}
+			const injectFace = (sessionId) => ({
+				view: (key) => view(sessionId, key),
+				keyedHooks: { terminal: (key) => view(sessionId, key).state },
+			})
+
+			const theme = {
+				getSnapshot: () => ctx.theme.getTheme(),
+				subscribe: (listener) => ctx.on('theme/change', listener),
+			}
+
+			ctx.effect(
+				() =>
+					ctx.sidebarRightTabs.register({
+						id: PACKAGE_ID,
+						kind: TAB_KIND,
+						multiple: true,
+						priority: 'extension',
+						title: () => t('title'),
+						guide: [
+							{
+								id: 'new',
+								order: 20,
+								commandId: 'terminal.new',
+								title: () => t('new'),
+								description: () => t('description'),
+								icon: primitives.PluginArtworkTerminal,
+							},
+						],
+					}),
+				'terminal-appearance: tab type',
+			)
+
+			ctx.effect(
+				() =>
+					ctx.slots.inject('sidebar.right.pane.tab', () =>
+						ctx.slots.register(
+							{
+								name: 'sidebar.right.pane.tab',
+								key: PACKAGE_ID,
+								locale: NS,
+								inject: (sessionId) => ({ ...injectFace(sessionId), hooks: { theme } }),
+							},
+							TerminalBody,
+						),
+					),
+				'terminal-appearance: body seat',
+			)
+
+			ctx.effect(
+				() =>
+					ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+						ctx.slots.register(
+							{
+								name: 'sidebar.right.pane.tab.title',
+								key: PACKAGE_ID,
+								locale: NS,
+								inject: injectFace,
+							},
+							TerminalTitle,
+						),
+					),
+				'terminal-appearance: title seat',
+			)
+
+			ctx.effect(
+				() =>
+					ctx.slots.inject('settings.general.item', () =>
+						ctx.slots.register(
+							{
+								name: 'settings.general.item',
+								id: 'terminal-appearance',
+								order: 12,
+								locale: NS,
+							},
+							TerminalAppearanceRow,
+						),
+					),
+				'terminal-appearance: settings row',
+			)
+		}
+
+		injectStyle(
+			'title.css',
+			'.dta_title{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.dta_titleInput{width:120px;min-width:48px;max-width:100%;color:inherit;font:inherit;background:var(--dsw-alias-bg-l1);border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);outline:none;padding:0 4px}',
+		)
+
+		exports.PACKAGE_ID = PACKAGE_ID
+		exports.inject = inject
+		exports.apply = apply
+		exports.__test = {
+			COLOR_SCHEMES,
+			terminalFontFamily,
+			blendHex,
+			normalizeAppearance,
+			buildTheme,
+			NERD_FONT_FAMILY,
+			getAppearance,
+			setAppearance,
+			TerminalBody,
+			TerminalScreen,
+			TerminalTitle,
+			TerminalAppearanceRow,
+		}
+		return module.exports
+	},
+})

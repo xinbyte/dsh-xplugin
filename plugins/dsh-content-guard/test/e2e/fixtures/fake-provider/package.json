@@ -1,0 +1,17 @@
+{
+  "name": "dsh-cg-e2e-fake-provider",
+  "version": "0.0.0",
+  "private": true,
+  "description": "E2E-only fake LLM provider bundle for dsh-content-guard (no network, deterministic chunks)",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

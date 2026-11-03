@@ -1,0 +1,12 @@
+{
+  "name": "dsh-cg-e2e-guard-stub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "E2E-only guard stub that registers an llm/stream waterfall listener and blocks/authors sensitive prompts",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  }
+}

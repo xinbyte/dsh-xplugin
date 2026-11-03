@@ -1,0 +1,591 @@
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import z from '@deepseek-ai/schemastery'
+import {
+	collectFileRefs,
+	compilePlan,
+	fingerprintFindings,
+	formatFindings,
+	isProbablyBinary,
+	normalizeSettings as normalizeSettingsBase,
+	scanFileText,
+	scanMessageAt,
+} from './scanner.js'
+import {
+	AUXILIARY_PURPOSES,
+	CONFIDENCE_LABELS,
+	DEFAULT_SETTINGS,
+	ROLE_LABELS,
+	RULE_META,
+} from './rules.js'
+
+export const name = 'content-guard'
+
+export const inject = ['llm']
+
+const APPROVAL_TOOL_NAME = 'dsh-content-guard'
+
+const PERMISSION_CACHE_LIMIT = 256
+
+const FILE_FINDING_CACHE_LIMIT = 128
+
+const MESSAGE_FINDING_CACHE_LIMIT = 512
+
+const CODES = Object.freeze({
+	blocked: 'CONTENT_GUARD_BLOCKED',
+	timeout: 'CONTENT_GUARD_TIMEOUT',
+	unavailable: 'CONTENT_GUARD_UNAVAILABLE',
+	scanFailed: 'CONTENT_GUARD_SCAN_FAILED',
+})
+
+export const Config = z.object({
+	enabled: z.boolean().default(DEFAULT_SETTINGS.enabled),
+	mode: z.union(['ask', 'block']).default(DEFAULT_SETTINGS.mode),
+	timeoutMs: z.natural().default(DEFAULT_SETTINGS.timeoutMs),
+	remember: z.union(['session', 'turn', 'never']).default(DEFAULT_SETTINGS.remember),
+
+	sensitivity: z.union(['strict', 'standard', 'relaxed']).default(DEFAULT_SETTINGS.sensitivity),
+
+	ruleOverrides: z.dict(z.union(['ask', 'off'])).default({}),
+
+	showMatchedContent: z.union(['popup', 'both', 'none']).default(DEFAULT_SETTINGS.showMatchedContent),
+
+	excerptChars: z.natural().default(DEFAULT_SETTINGS.excerptChars),
+
+	maxHighlightChars: z.natural().default(DEFAULT_SETTINGS.maxHighlightChars),
+
+	maxPromptFindings: z.natural().default(DEFAULT_SETTINGS.maxPromptFindings),
+	scanRoles: z.array(z.string()).default([...DEFAULT_SETTINGS.scanRoles]),
+	scanSystem: z.boolean().default(DEFAULT_SETTINGS.scanSystem),
+	scanReasoning: z.boolean().default(DEFAULT_SETTINGS.scanReasoning),
+	scanToolCallArguments: z.boolean().default(DEFAULT_SETTINGS.scanToolCallArguments),
+	scanFileContents: z.boolean().default(DEFAULT_SETTINGS.scanFileContents),
+	maxFileScanBytes: z.natural().default(DEFAULT_SETTINGS.maxFileScanBytes),
+	skipAuxiliaryCalls: z.boolean().default(DEFAULT_SETTINGS.skipAuxiliaryCalls),
+	blockedStrings: z.array(z.string()).default([]),
+	blockedPatterns: z.array(z.string()).default([]),
+	allowedPatterns: z.array(z.string()).default([]),
+	allowedStrings: z.array(z.string()).default([]),
+	extraFileNames: z.array(z.string()).default([]),
+	disableDefaultFileNames: z.boolean().default(DEFAULT_SETTINGS.disableDefaultFileNames),
+	disabledRules: z.array(z.string()).default([]),
+	failClosedOnError: z.boolean().default(DEFAULT_SETTINGS.failClosedOnError),
+	locale: z.union(['zh', 'en']).default(DEFAULT_SETTINGS.locale),
+})
+
+export class ContentGuardError extends Error {
+
+	constructor(message, code) {
+		super(message)
+		this.name = 'ContentGuardError'
+		this.code = code
+		this.failure = { message, code }
+	}
+}
+
+export function apply(ctx, config = {}) {
+	const settings = normalizeSettings(config ?? {})
+	const plan = compilePlan(settings)
+	const state = {
+		settings,
+		plan,
+
+		permissions: new Map(),
+
+		fileFindings: new Map(),
+
+		messageFindings: new Map(),
+
+		LlmErrorCtor: undefined,
+	}
+
+	ctx.on('llm/stream', (options, next) => guardStream(ctx, state, options, next))
+
+	ctx.on('session/event', (session, event) => {
+		if (settings.remember !== 'turn' || event?.type !== 'turn/end') return
+		const prefix = `${String(session?.id ?? '')}\u0000`
+		for (const key of [...state.permissions.keys()]) {
+			if (key.startsWith(prefix)) state.permissions.delete(key)
+		}
+	})
+}
+
+export function normalizeSettings(raw) {
+	return normalizeSettingsBase(raw, { strict: true })
+}
+
+async function* guardStream(ctx, state, options, next) {
+	try {
+		await inspectRequest(ctx, state, options)
+	} catch (error) {
+		if (isGuardBlock(error)) throw error
+
+		logWarn(ctx, `content-guard: scan failed: ${errorMessage(error)}`)
+		if (state.settings.failClosedOnError) {
+			throw await makeBlockError(
+				ctx,
+				state,
+				CODES.scanFailed,
+				state.settings.locale === 'en'
+					? 'Content guard failed to inspect this request, so the request was rejected by the fail-closed policy. Fix or disable the plugin (config failClosedOnError) to continue.'
+					: '内容审查组件在检查本次请求时发生异常，已按 fail-closed 安全策略拒绝本次模型调用。请修复插件配置或设置 failClosedOnError: false 后重试。',
+			)
+		}
+	}
+	yield* next()
+}
+
+export async function inspectRequest(ctx, state, options) {
+	const { settings, plan } = state
+	if (!settings.enabled) return
+	if (settings.skipAuxiliaryCalls && AUXILIARY_PURPOSES.includes(options?.purpose)) return
+
+	const messages = Array.isArray(options?.messages) ? options.messages : []
+	const scanOptions = { purpose: options?.purpose }
+	const findings = []
+	const contentChecked = new Set()
+
+	for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+		const message = messages[messageIndex]
+		const messageFindings = scanMessageCached(state, message, messageIndex, scanOptions)
+		if (messageFindings.length > 0) findings.push(...messageFindings)
+	}
+
+	if (settings.scanFileContents) {
+		for (const ref of collectFileRefs(messages, plan, scanOptions)) {
+			let fileFindings = state.fileFindings.get(ref.attachmentId)
+			if (fileFindings === undefined) {
+				const text = await readAttachmentText(ctx, ref, settings.maxFileScanBytes)
+				if (text === undefined) {
+					logDebug(ctx, `content-guard: attachment "${ref.name}" is unreadable; name rules still apply`)
+					fileFindings = []
+				} else {
+					fileFindings = scanFileText(text, plan, ref)
+				}
+				state.fileFindings.set(ref.attachmentId, fileFindings)
+				trimMap(state.fileFindings, FILE_FINDING_CACHE_LIMIT)
+			} else {
+				touch(state.fileFindings, ref.attachmentId)
+			}
+			if (fileFindings.length > 0) {
+				findings.push(...fileFindings)
+				contentChecked.add(attachmentBlockKey(ref.messageId, ref.blockIndex))
+			}
+		}
+	}
+
+	const kept = findings.filter((finding) => {
+		if (finding.requiresContentMatch !== true) return true
+		if (settings.sensitivity === 'strict') return true
+		const where = finding.where ?? {}
+		return contentChecked.has(attachmentBlockKey(where.messageId, where.blockIndex))
+	})
+	if (kept.length === 0) return
+
+	const deduped = dedupeFindings(kept)
+	const fingerprint = fingerprintFindings(deduped)
+	const sessionId = resolveSessionId(options, ctx)
+	const cacheKey = `${sessionId}\u0000${fingerprint}`
+
+	if (settings.remember !== 'never' && state.permissions.has(cacheKey)) {
+		touch(state.permissions, cacheKey)
+		return
+	}
+
+	const { reason, displayReason } = buildPrompt(settings, deduped)
+	const seconds = Math.round(settings.timeoutMs / 1000)
+
+	if (settings.mode === 'block') {
+		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, deduped, seconds, 'blocked'))
+	}
+
+	const approval = ctx.get('approval')
+	const agent = resolveAgent(ctx, options)
+	if (approval === undefined || agent === undefined) {
+		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, deduped, seconds, 'unavailable'))
+	}
+
+	let timedOut = false
+	let abortedExternally = false
+	const controller = new AbortController()
+	const timer = setTimeout(() => {
+		timedOut = true
+		controller.abort(new Error('content-guard approval timeout'))
+	}, settings.timeoutMs)
+	timer.unref?.()
+
+	const externalSignal = options?.signal
+	const signal = combineSignals(controller.signal, externalSignal)
+	const onExternalAbort = () => {
+		abortedExternally = true
+		controller.abort(externalSignal?.reason)
+	}
+	if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+
+	let outcome
+	try {
+		outcome = await approval.request({
+			agent,
+			toolName: APPROVAL_TOOL_NAME,
+			reason,
+			displayReason,
+			signal,
+		})
+	} catch (error) {
+
+		logWarn(ctx, `content-guard: approval request failed: ${errorMessage(error)}`)
+		throw await makeBlockError(
+			ctx,
+			state,
+			CODES.unavailable,
+			deniedMessage(settings, deduped, seconds, 'unavailable'),
+		)
+	} finally {
+		clearTimeout(timer)
+		externalSignal?.removeEventListener?.('abort', onExternalAbort)
+	}
+
+	switch (outcome) {
+		case 'allowed-once':
+			if (settings.remember !== 'never') {
+				state.permissions.set(cacheKey, true)
+				trimMap(state.permissions, PERMISSION_CACHE_LIMIT)
+			}
+			logInfo(ctx, `content-guard: allowed once (${countSummary(deduped)})`)
+			return
+		case 'rejected':
+			throw await makeBlockError(
+				ctx,
+				state,
+				CODES.blocked,
+				deniedMessage(settings, deduped, seconds, 'rejected'),
+			)
+		case 'cancelled':
+			throw await makeBlockError(
+				ctx,
+				state,
+				timedOut ? CODES.timeout : CODES.blocked,
+				timedOut
+					? deniedMessage(settings, deduped, seconds, 'timeout')
+					: deniedMessage(settings, deduped, seconds, abortedExternally ? 'cancelled' : 'rejected'),
+			)
+		case 'unavailable':
+		default:
+			throw await makeBlockError(
+				ctx,
+				state,
+				CODES.unavailable,
+				deniedMessage(settings, deduped, seconds, 'unavailable'),
+			)
+	}
+}
+
+function messageCacheKey(message, messageIndex) {
+	const role = typeof message?.role === 'string' ? message.role : ''
+	const id = typeof message?.id === 'string' && message.id !== '' ? message.id : ''
+
+	return id === '' ? null : `${role}\u0000${id}`
+}
+
+function scanMessageCached(state, message, messageIndex, scanOptions) {
+	const key = messageCacheKey(message, messageIndex)
+	if (key !== null) {
+		const cached = state.messageFindings.get(key)
+		if (cached !== undefined) {
+			touch(state.messageFindings, key)
+			return cached
+		}
+	}
+	const findings = scanMessageAt(message, state.plan, messageIndex, scanOptions)
+	if (key !== null) {
+		state.messageFindings.set(key, findings)
+		trimMap(state.messageFindings, MESSAGE_FINDING_CACHE_LIMIT)
+	}
+	return findings
+}
+
+function attachmentBlockKey(messageId, blockIndex) {
+	return `${String(messageId)}\u0000${String(blockIndex)}`
+}
+
+function dedupeFindings(findings) {
+	const seen = new Set()
+	const next = []
+	for (const finding of findings) {
+		const key = [
+			finding.ruleId,
+			finding.where?.kind ?? '',
+			String(finding.where?.messageId ?? ''),
+			String(finding.where?.blockIndex ?? ''),
+			finding.fileName ?? '',
+		].join('\u0000')
+		if (seen.has(key)) continue
+		seen.add(key)
+		next.push(finding)
+	}
+	return next
+}
+
+function combineSignals(internal, external) {
+	if (external === undefined || external === null) return internal
+	if (typeof AbortSignal.any === 'function') return AbortSignal.any([internal, external])
+	return internal
+}
+
+function buildPrompt(settings, findings) {
+	const locale = settings.locale === 'en' ? 'en' : 'zh'
+	const showMatched = settings.showMatchedContent !== 'none'
+	const base = formatFindings(findings, locale, {
+		showMatchedContent: showMatched,
+		maxFindings: settings.maxPromptFindings,
+		maxHighlightChars: settings.maxHighlightChars,
+		excerptChars: settings.excerptChars,
+	})
+	const seconds = Math.round(settings.timeoutMs / 1000)
+	const suffix = showMatched
+		? {
+				zh: `\n命中原文仅显示在本次弹窗中，审计日志只记录脱敏摘要；${seconds} 秒内不响应将自动拒绝。`,
+				en: `\nMatched content is shown only in this dialog (the audit log stays redacted); auto-rejected after ${seconds}s without a response.`,
+			}
+		: {
+				zh: `\n命中内容已脱敏；${seconds} 秒内不响应将自动拒绝。`,
+				en: `\nMatched content is redacted; auto-rejected after ${seconds}s without a response.`,
+			}
+	return {
+		reason: `${base.reason}${suffix[locale] ?? suffix.zh}`,
+		displayReason: {
+			...(base.displayReason ?? {}),
+			zh: `${base.displayReason?.zh ?? base.reason}${suffix.zh}`,
+			en: `${base.displayReason?.en ?? base.reason}${suffix.en}`,
+		},
+	}
+}
+
+function ruleDisplay(finding, lang) {
+	const meta = RULE_META[finding?.ruleId]
+	const label = meta?.label?.[lang] ?? (typeof finding?.ruleId === 'string' ? finding.ruleId : 'rule')
+	const confidence =
+		CONFIDENCE_LABELS[finding?.confidence ?? meta?.confidence ?? 'medium']?.[lang] ?? ''
+	return confidence === '' ? label : label + (lang === 'zh' ? `（${confidence}）` : ` (${confidence})`)
+}
+
+function findingLocation(finding, locale) {
+	const lang = locale === 'en' ? 'en' : 'zh'
+	const where = finding?.where ?? {}
+	const role = typeof where.role === 'string' ? where.role : ''
+	const roleLabel = ROLE_LABELS[role]?.[lang] ?? (lang === 'zh' ? '内容' : 'content')
+	const seq = Number.isInteger(where.messageIndex) ? ` #${where.messageIndex}` : ''
+	const file =
+		typeof finding?.fileName === 'string' && finding.fileName !== ''
+			? lang === 'zh'
+				? `（文件 ${finding.fileName}）`
+				: ` (file ${finding.fileName})`
+			: ''
+	return `${roleLabel}${seq}${file}`
+}
+
+function formatMatchedDetails(settings, findings, lang) {
+	const lines = [lang === 'zh' ? '\n命中原文（⟦…⟧ 内为命中部分）：' : '\nMatched content (between ⟦…⟧):']
+	for (const finding of findings.slice(0, settings.maxPromptFindings)) {
+		const location = findingLocation(finding, lang)
+		const excerpt = finding.excerpt
+		const lineText =
+			Number.isInteger(excerpt?.line) ? (lang === 'zh' ? ` · 第 ${excerpt.line} 行` : ` · line ${excerpt.line}`) : ''
+		if (excerpt !== null && typeof excerpt === 'object' && typeof excerpt.matched === 'string') {
+			const body = `${excerpt.prefix ?? ''}⟦${excerpt.matched}⟧${excerpt.suffix ?? ''}`
+			lines.push(`- ${ruleDisplay(finding, lang)} · ${location}${lineText}\n  ${body}`)
+			continue
+		}
+		if (typeof finding.fileName === 'string' && finding.fileName !== '') {
+			lines.push(
+				`- ${ruleDisplay(finding, lang)} · ${location}\n  ${lang === 'zh' ? '文件' : 'file'}：⟦${finding.fileName}⟧`,
+			)
+			continue
+		}
+		lines.push(`- ${ruleDisplay(finding, lang)} · ${location}`)
+	}
+	if (findings.length > settings.maxPromptFindings) {
+		const rest = findings.length - settings.maxPromptFindings
+		lines.push(lang === 'zh' ? `- 另有 ${rest} 处命中未展开` : `- ${rest} more hit(s) not expanded`)
+	}
+	return lines.join('\n')
+}
+
+function deniedMessage(settings, findings, seconds, outcome) {
+	const lang = settings.locale === 'en' ? 'en' : 'zh'
+	const rules = [...new Set(findings.map((finding) => ruleDisplay(finding, lang)))].join(
+		lang === 'zh' ? '、' : ', ',
+	)
+	const locations = findings
+		.slice(0, 4)
+		.map((finding) => findingLocation(finding, lang))
+		.join(lang === 'zh' ? '、' : ', ')
+	const extra = findings.length > 4 ? (lang === 'zh' ? ` 等 ${findings.length} 处` : ` and ${findings.length - 4} more`) : ''
+
+	const heads = {
+		zh: {
+			blocked: `内容审查：本次模型请求包含被安全规则拦截的内容（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+			rejected: `内容审查：本次模型请求包含敏感内容，用户在一次弹窗中拒绝了授权（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+			timeout: `内容审查：本次模型请求包含敏感内容，授权弹窗在 ${seconds} 秒内未得到响应，已自动拒绝（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+			unavailable: `内容审查：本次模型请求包含敏感内容，但当前没有可用的授权通道（approval 服务或 agent 不可用），已按 fail-closed 策略拒绝（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+			cancelled: `内容审查：本次模型请求包含敏感内容，授权请求被取消（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+		},
+		en: {
+			blocked: `Content guard: this model request contains content blocked by a security rule (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+			rejected: `Content guard: this model request contains sensitive content and the user rejected the approval dialog (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+			timeout: `Content guard: this model request contains sensitive content; the approval dialog was not answered within ${seconds}s and was auto-rejected (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+			unavailable: `Content guard: this model request contains sensitive content but no approval channel is available (approval service or agent unavailable); rejected by the fail-closed policy (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+			cancelled: `Content guard: this model request contains sensitive content and the approval request was cancelled (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+		},
+	}
+	const tails = {
+		zh: '\n处理方式：移除敏感内容，或调整 content-guard 规则（sensitivity/ruleOverrides/disabledRules）；也可以重试，让用户在弹窗中放行一次。',
+		en: '\nHow to proceed: remove the sensitive content, adjust the content-guard rules (sensitivity/ruleOverrides/disabledRules), or retry so the user can approve the dialog.',
+	}
+	const head = heads[lang][outcome] ?? heads[lang].blocked
+	const detail = settings.showMatchedContent === 'both' ? formatMatchedDetails(settings, findings, lang) : ''
+	return `${head}${detail}${tails[lang]}`
+}
+
+async function makeBlockError(ctx, state, code, message) {
+	const ctor = await resolveLlmErrorCtor(ctx, state)
+	if (typeof ctor === 'function') return new ctor(message, code)
+
+	return new ContentGuardError(`[${code}] ${message}`, code)
+}
+
+async function resolveLlmErrorCtor(ctx, state) {
+	let ctor = state.LlmErrorCtor
+	if (ctor !== undefined) return ctor
+	try {
+		const mod = await import('@deepseek-ai/dsh-llm')
+		if (typeof mod.LlmError === 'function') ctor = mod.LlmError
+	} catch (error) {
+		logDebug(ctx, `content-guard: dynamic import of dsh-llm failed: ${errorMessage(error)}`)
+	}
+	if (ctor === undefined) {
+		for (const anchor of requireAnchors()) {
+			try {
+				const require = createRequire(anchor)
+				const resolved = require.resolve('@deepseek-ai/dsh-llm')
+				const mod = await import(pathToFileURL(resolved).href)
+				if (typeof mod.LlmError === 'function') {
+					ctor = mod.LlmError
+					break
+				}
+			} catch {
+
+			}
+		}
+	}
+	state.LlmErrorCtor = ctor ?? null
+	return ctor
+}
+
+function requireAnchors() {
+	const anchors = []
+	const entry = typeof process.argv?.[1] === 'string' ? process.argv[1] : ''
+	if (entry !== '' && /\.(?:c|m)?js$/.test(entry)) anchors.push(entry)
+	anchors.push(import.meta.url)
+	return anchors
+}
+
+function isGuardBlock(error) {
+	return (
+		error instanceof ContentGuardError ||
+		(error !== null && typeof error === 'object' && Object.values(CODES).includes(error.code))
+	)
+}
+
+function resolveSessionId(options, ctx) {
+	if (options?.sessionId !== undefined && options.sessionId !== null) return String(options.sessionId)
+	const agent = resolveAgent(ctx, options)
+	return agent === undefined ? 'agentless' : String(agent.id)
+}
+
+function resolveAgent(ctx, options) {
+	const agents = ctx.get('agents')
+	if (agents === undefined || agents === null) return undefined
+	if (options?.sessionId !== undefined) {
+		const agent = agents.get?.(options.sessionId)
+		if (agent !== undefined) return agent
+	}
+	try {
+		return agents.currentInitiator?.()
+	} catch {
+		return undefined
+	}
+}
+
+async function readAttachmentText(ctx, ref, maxBytes) {
+	const attachments = ctx.get('attachments')
+	if (attachments === undefined || typeof attachments.readFileStream !== 'function') return undefined
+	try {
+		const chunks = []
+		let total = 0
+		for await (const chunk of attachments.readFileStream(ref)) {
+			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+			chunks.push(buffer)
+			total += buffer.byteLength
+			if (total >= maxBytes) break
+		}
+		const merged = Buffer.concat(chunks).subarray(0, maxBytes)
+		if (isProbablyBinary(merged)) return undefined
+		return merged.toString('utf8')
+	} catch (error) {
+		logDebug(ctx, `content-guard: cannot read attachment "${ref.name}": ${errorMessage(error)}`)
+		return undefined
+	}
+}
+
+function countSummary(findings) {
+	const counts = new Map()
+	for (const finding of findings) {
+		const key = finding.category ?? finding.ruleId
+		counts.set(key, (counts.get(key) ?? 0) + 1)
+	}
+	return [...counts].map(([key, count]) => `${key}×${count}`).join(', ')
+}
+
+function touch(map, key) {
+	if (!map.has(key)) return
+	const value = map.get(key)
+	map.delete(key)
+	map.set(key, value)
+}
+
+function trimMap(map, limit) {
+	while (map.size > limit) {
+		const oldest = map.keys().next()
+		if (oldest.done === true) return
+		map.delete(oldest.value)
+	}
+}
+
+function errorMessage(error) {
+	return error instanceof Error ? error.message : String(error)
+}
+
+function logDebug(ctx, message) {
+	try {
+		ctx.logger?.debug?.(message)
+	} catch {
+
+	}
+}
+
+function logInfo(ctx, message) {
+	try {
+		ctx.logger?.info?.(message)
+	} catch {
+
+	}
+}
+
+function logWarn(ctx, message) {
+	try {
+		ctx.logger?.warn?.(message)
+	} catch {
+
+	}
+}

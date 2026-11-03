@@ -1,0 +1,16 @@
+node_modules/
+
+dist/
+*.tgz
+
+plugins/dsh-terminal-appearance/lib/client.js
+plugins/dsh-terminal-appearance/lib/client.xterm.js
+
+.tmp/
+tmp/
+*.log
+.DS_Store
+Thumbs.db
+
+
+reports/

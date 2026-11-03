@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Content Guard",
+    "description": "Reviews private key material and credentials before requests reach the model; asks for approval on a match."
+  }
+}

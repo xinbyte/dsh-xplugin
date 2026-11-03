@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH Key Safety Rules",
+    "description": "Injects SSH key safety rules into the system prompt."
+  }
+}

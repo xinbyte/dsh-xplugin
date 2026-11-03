@@ -1,0 +1,19 @@
+{
+  "name": "dsh-xplugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH 自研插件集合",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs --test",
+    "test:e2e": "node scripts/build.mjs --test --e2e",
+    "clean": "node scripts/build.mjs --clean",
+    "packages:publish": "node scripts/publish-packages.mjs",
+    "packages:dry-run": "node scripts/publish-packages.mjs --dry-run"
+  },
+  "license": "MIT"
+}
