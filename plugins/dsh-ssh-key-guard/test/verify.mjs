@@ -119,14 +119,14 @@ assert.equal(resolveNode(fields.sshConfigPath).meta?.volatile, undefined, 'sshCo
 
 const customRun = capture({
 	sshConfigPath: sshConfig,
-	forceConfigPath: '/data/dsh/home/.ssh/config',
+	forceConfigPath: '/home/user/.ssh/config',
 	allowedCommands: ['ssh', 'scp', 'sftp'],
 })
 const customText = customRun.render()
 for (const needle of [
 	'R2 只允许通过 `ssh` / `scp` / `sftp` 使用密钥',
 	'`sftp <别名>`',
-	'`-F` 参数**只允许**这一个固定字面量：`/data/dsh/home/.ssh/config`',
+	'`-F` 参数**只允许**这一个固定字面量：`/home/user/.ssh/config`',
 	'禁止写成其它路径、`~` 展开、相对路径、变量/拼接/命令替换',
 	'| `srv-b2` | ssh / scp / sftp |',
 ]) {
@@ -325,7 +325,7 @@ assert.equal(test.toggleCommand('ssh, scp', 'sftp'), 'ssh, scp, sftp', '勾选 s
 assert.equal(test.toggleCommand('ssh, scp, sftp', 'scp'), 'ssh, sftp', '取消 scp 应移除')
 assert.equal(test.toggleCommand('ssh', 'ssh'), 'ssh', '至少保留一项命令')
 assert.equal(test.isValidFlagPath(''), true, '空路径合法（= 禁止 -F）')
-assert.equal(test.isValidFlagPath('/data/dsh/home/.ssh/config'), true, '绝对路径合法')
+assert.equal(test.isValidFlagPath('/home/user/.ssh/config'), true, '绝对路径合法')
 assert.equal(test.isValidFlagPath('relative/config'), false, '相对路径非法')
 assert.equal(test.isValidFlagPath('/tmp/a b'), false, '含空白非法')
 assert.equal(test.isValidFlagPath('~/config'), false, '含 ~ 非法')

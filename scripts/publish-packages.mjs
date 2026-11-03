@@ -40,7 +40,7 @@ const HELP = `把 dist/ 里的插件 tarball 发布到 Gitea / Forgejo 的包注
 用法：node scripts/publish-packages.mjs [选项]
 
 选项：
-  --host <url>        注册表地址（默认 https://git.xinb.cc；内网可用 https://git.xb）
+  --host <url>        注册表地址（默认 https://git.xinb.cc）
   --owner <name>      仓库属主（默认 xinb）
   --type <kind>       generic | npm | both（默认 generic）
   --scope <name>      npm 包 scope（默认与 owner 相同）

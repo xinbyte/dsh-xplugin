@@ -495,8 +495,8 @@ test('key-material-read：公钥/证书/连接信息/普通 SSH 操作不命中'
   const plan = compilePlan();
   const safe = [
     "ssh srv-a 'ls -la'",
-    'ssh -F /data/dsh/home/.ssh/config srv-a "uptime"',
-    'scp -F /data/dsh/home/.ssh/config app.tar srv-a:/srv/app.tar',
+    'ssh -F /home/user/.ssh/config srv-a "uptime"',
+    'scp -F /home/user/.ssh/config app.tar srv-a:/srv/app.tar',
     'cat ~/.ssh/config',
     'cat ~/.ssh/id_rsa.pub',
     'cat ~/.ssh/known_hosts',
