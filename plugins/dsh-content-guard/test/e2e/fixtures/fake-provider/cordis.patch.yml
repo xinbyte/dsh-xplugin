@@ -1,0 +1,3 @@
+- insert:
+    - id: e2e-fake-provider
+      name: dsh-cg-e2e-fake-provider

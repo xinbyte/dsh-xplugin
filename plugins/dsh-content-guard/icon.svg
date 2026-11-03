@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Content Guard">
+  <title>Content Guard</title>
+  <desc>Shield with horizontal scan lines and a vertical scanning beam</desc>
+  <defs>
+    <linearGradient id="cg-shield-fill" x1="14" y1="6" x2="50" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3b7bf0"/>
+      <stop offset="1" stop-color="#173a9b"/>
+    </linearGradient>
+    <linearGradient id="cg-scan-fill" x1="32" y1="16" x2="32" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ef7d1" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#8ef7d1"/>
+      <stop offset="1" stop-color="#8ef7d1" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 4.5 54 12.4V30c0 14-9.5 24.6-22 29.7C19.5 54.6 10 44 10 30V12.4L32 4.5Z" fill="url(#cg-shield-fill)"/>
+  <path d="M32 9.8 49.2 16.3V30c0 11.1-7.3 19.7-17.2 24.4C22.1 49.7 14.8 41.1 14.8 30V16.3L32 9.8Z" fill="none" stroke="#a9c6ff" stroke-width="2" stroke-linejoin="round" opacity="0.9"/>
+  <g stroke="#eef4ff" stroke-width="3" stroke-linecap="round" opacity="0.92">
+    <path d="M20.5 22.5h23"/>
+    <path d="M18.5 29.5h27"/>
+    <path d="M21.5 36.5h21"/>
+  </g>
+  <path d="M32 16.5v29" stroke="url(#cg-scan-fill)" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="32" cy="29.5" r="2.4" fill="#eafff8"/>
+</svg>

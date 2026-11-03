@@ -1,0 +1,3 @@
+- insert:
+    - id: content-guard
+      name: dsh-content-guard

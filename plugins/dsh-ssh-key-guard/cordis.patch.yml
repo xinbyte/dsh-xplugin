@@ -1,0 +1,3 @@
+- insert:
+    - id: ssh-key-guard
+      name: dsh-ssh-key-guard

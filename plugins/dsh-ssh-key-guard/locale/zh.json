@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH 密钥安全规则",
+    "description": "向系统提示词注入 SSH 密钥安全规则。"
+  }
+}
