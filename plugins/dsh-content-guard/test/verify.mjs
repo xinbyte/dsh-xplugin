@@ -90,7 +90,7 @@ const SSH_CONFIG = ['Host', 'prod-db'].join(' ') + '\n  HostName 10.20.30.40\n  
 
 const KEY_READ_COMMAND = 'cat ~/.ssh/id_rsa'
 
-const SAFE_SSH_COMMAND = "ssh -F /data/dsh/home/.ssh/config prod-db 'systemctl status nginx'"
+const SAFE_SSH_COMMAND = "ssh -F /home/user/.ssh/config prod-db 'systemctl status nginx'"
 
 const CERT_TEXT = `${['-----BEGIN ', 'CERTIFICATE-----'].join('')}\nMIIBszCCAVmgAwIBAgIUQ2VydGlmaWNhdGVTYW1wbGUwCgYIKoZIhvcNAwIw\n${['-----END ', 'CERTIFICATE-----'].join('')}`
 
@@ -439,7 +439,7 @@ test('读取私钥的命令命中（critical：对密文的读取）', async () 
 })
 
 test('不涉及密钥的 SSH 操作放行（ssh 命令 / -F 配置 / ssh config 片段）', async () => {
-	for (const text of [SAFE_SSH_COMMAND, 'cat ~/.ssh/config', SSH_CONFIG, 'ssh -F /data/dsh/home/.ssh/config prod-db']) {
+	for (const text of [SAFE_SSH_COMMAND, 'cat ~/.ssh/config', SSH_CONFIG, 'ssh -F /home/user/.ssh/config prod-db']) {
 		const approval = makeApproval()
 		const ctx = makeCtx({ approval, agents: agentsFor() })
 		apply(ctx, {})
