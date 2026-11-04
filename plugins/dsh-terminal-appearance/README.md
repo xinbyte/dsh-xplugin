@@ -20,11 +20,7 @@ npm run build
 
 ## 安装
 
-安装 `dist/dsh-terminal-appearance-0.1.2.tgz`，或：
-
-```bash
-dsh plugin --profile web add dist/dsh-terminal-appearance-0.1.2.tgz
-```
+从 Gitea Packages 安装，见根 README 的「安装」。
 
 ## 测试
 

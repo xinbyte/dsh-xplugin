@@ -15,15 +15,7 @@
 
 ## 安装
 
-```bash
-npm run build
-```
-
-然后安装 `dist/dsh-ssh-key-guard-0.3.3.tgz`，或：
-
-```bash
-dsh plugin --profile web add dist/dsh-ssh-key-guard-0.3.3.tgz
-```
+从 Gitea Packages 安装，见根 README 的「安装」。
 
 ## 测试
 
