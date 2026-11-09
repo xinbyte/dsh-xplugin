@@ -392,14 +392,44 @@ test('skipAuxiliaryCalls: true 时跳过 compaction / session-title 调用', asy
 	assert.equal(approval.calls.length, 0)
 })
 
-test('skipAuxiliaryCalls: false（默认）时 compaction 调用也会扫描', async () => {
+test('默认跳过 compaction / session-title（turn 之外无法弹窗）', async () => {
 	const approval = makeApproval('rejected')
 	const ctx = makeCtx({ approval, agents: agentsFor() })
 	apply(ctx, {})
+	for (const purpose of ['compaction', 'session-title']) {
+		const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose }))
+		await collect(iterable)
+		assert.equal(counter.called, 1, `${purpose} 调用应放行`)
+	}
+	assert.equal(approval.calls.length, 0)
+})
+
+test('skipAuxiliaryCalls: false + ask：辅助调用只告警放行，不因无法弹窗卡死', async () => {
+	const approval = makeApproval('rejected')
+	const ctx = makeCtx({ approval, agents: agentsFor() })
+	apply(ctx, { skipAuxiliaryCalls: false })
+	const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose: 'compaction' }))
+	await collect(iterable)
+	assert.equal(counter.called, 1)
+	assert.equal(approval.calls.length, 0)
+})
+
+test('skipAuxiliaryCalls: false + block：辅助调用仍被拦截', async () => {
+	const approval = makeApproval('rejected')
+	const ctx = makeCtx({ approval, agents: agentsFor() })
+	apply(ctx, { skipAuxiliaryCalls: false, mode: 'block' })
 	const error = await rejectionOf(
 		streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose: 'compaction' })).iterable,
 	)
 	assert.equal(error.code, 'CONTENT_GUARD_BLOCKED')
+})
+
+test('非辅助调用在 turn 之外（approval 抛 out of turn）仍 fail-closed', async () => {
+	const approval = makeApproval(() => Promise.reject(new Error('approval.request() outside an open turn')))
+	const ctx = makeCtx({ approval, agents: agentsFor() })
+	apply(ctx, {})
+	const error = await rejectionOf(streamOf(ctx, optionsOf([userMessage(TOKEN)])).iterable)
+	assert.equal(error.code, 'CONTENT_GUARD_UNAVAILABLE')
 })
 
 test('skipAuxiliaryCalls 只跳过 compaction / session-title，其他 purpose 仍扫描', async () => {

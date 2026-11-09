@@ -138,7 +138,8 @@ async function* guardStream(ctx, state, options, next) {
 export async function inspectRequest(ctx, state, options) {
 	const { settings, plan } = state
 	if (!settings.enabled) return
-	if (settings.skipAuxiliaryCalls && AUXILIARY_PURPOSES.includes(options?.purpose)) return
+	const auxiliary = AUXILIARY_PURPOSES.includes(options?.purpose)
+	if (settings.skipAuxiliaryCalls && auxiliary) return
 
 	const messages = Array.isArray(options?.messages) ? options.messages : []
 	const scanOptions = { purpose: options?.purpose }
@@ -192,12 +193,21 @@ export async function inspectRequest(ctx, state, options) {
 		return
 	}
 
-	const { reason, displayReason } = buildPrompt(settings, deduped)
 	const seconds = Math.round(settings.timeoutMs / 1000)
 
 	if (settings.mode === 'block') {
 		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, deduped, seconds, 'blocked'))
 	}
+
+	if (auxiliary) {
+		logWarn(
+			ctx,
+			`content-guard: ${options?.purpose} runs outside a turn, so approval cannot be requested; allowed (${countSummary(deduped)})`,
+		)
+		return
+	}
+
+	const { reason, displayReason } = buildPrompt(settings, deduped)
 
 	const approval = ctx.get('approval')
 	const agent = resolveAgent(ctx, options)
@@ -427,14 +437,14 @@ function deniedMessage(settings, findings, seconds, outcome) {
 			blocked: `内容审查：本次模型请求包含被安全规则拦截的内容（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
 			rejected: `内容审查：本次模型请求包含敏感内容，用户在一次弹窗中拒绝了授权（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
 			timeout: `内容审查：本次模型请求包含敏感内容，授权弹窗在 ${seconds} 秒内未得到响应，已自动拒绝（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
-			unavailable: `内容审查：本次模型请求包含敏感内容，但当前没有可用的授权通道（approval 服务或 agent 不可用），已按 fail-closed 策略拒绝（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
+			unavailable: `内容审查：本次模型请求包含敏感内容，但当前没有可用的授权通道（approval 服务或 agent 不可用，或该调用发生在 turn 之外而无法弹窗），已按 fail-closed 策略拒绝（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
 			cancelled: `内容审查：本次模型请求包含敏感内容，授权请求被取消（命中规则：${rules}；位置：${locations}${extra}）。请求未发送给模型 API。`,
 		},
 		en: {
 			blocked: `Content guard: this model request contains content blocked by a security rule (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
 			rejected: `Content guard: this model request contains sensitive content and the user rejected the approval dialog (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
 			timeout: `Content guard: this model request contains sensitive content; the approval dialog was not answered within ${seconds}s and was auto-rejected (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
-			unavailable: `Content guard: this model request contains sensitive content but no approval channel is available (approval service or agent unavailable); rejected by the fail-closed policy (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
+			unavailable: `Content guard: this model request contains sensitive content but no approval channel is available (the approval service or agent is unavailable, or the call runs outside a turn where no dialog can appear); rejected by the fail-closed policy (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
 			cancelled: `Content guard: this model request contains sensitive content and the approval request was cancelled (rules: ${rules}; locations: ${locations}${extra}). The request was NOT sent to the model API.`,
 		},
 	}
