@@ -5,6 +5,7 @@ import {
   COMMAND_WRAPPER_TOKENS,
   CONFIDENCE_LABELS,
   COPY_COMMAND_TOKENS,
+  DEFAULT_ALLOWLIST_PATTERN_SOURCE,
   DEFAULT_SETTINGS,
   ENTROPY_THRESHOLDS,
   EXCERPT_LIMITS,
@@ -13,13 +14,16 @@ import {
   KEY_PATH_EXCLUDED_BASENAMES,
   KEY_PATH_EXCLUDED_SUFFIXES,
   KEY_PATH_EXTENSIONS,
+  KNOWN_EXAMPLE_TOKENS,
   LIKELY_KEY_FILE_NAME_GLOBS,
   MATCHED_CLOSE,
   MATCHED_OPEN,
+  MAX_SECRET_VALUE_LENGTH,
   MIN_SECRET_VALUE_LENGTH,
   MIN_URI_PASSWORD_LENGTH,
   OPENSSL_KEY_SUBCOMMANDS,
   PATTERN_SOURCE,
+  PEM_BODY_HINTS,
   PEM_BODY_SCAN_LIMIT,
   PEM_BODY_WINDOW,
   PEM_MIN_BASE64,
@@ -35,19 +39,34 @@ import {
   SENSITIVITY_LEVELS,
   SENSITIVITY_PRESETS,
   TEXT_RULE_ORDER,
+  TOKEN_DETECTORS,
+  URI_HOST_ALLOWLIST,
   WRAPPER_FLAGS_WITH_VALUE,
 } from './rules.js';
 
 const REGEX = {
   pemHeader: new RegExp(PATTERN_SOURCE.pemPrivateKeyHeader, 'g'),
   secretAssignment: new RegExp(PATTERN_SOURCE.secretAssignment, 'gi'),
-  apiToken: new RegExp(PATTERN_SOURCE.apiToken, 'g'),
   uriEmbeddedCredentials: new RegExp(PATTERN_SOURCE.uriEmbeddedCredentials, 'gi'),
 };
 
 const TEXT_SCAN_LIMIT = 2 * 1024 * 1024;
 
 const REFERENCE_VALUE_REGEXPS = REFERENCE_VALUE_PATTERN_SOURCE.map((source) => new RegExp(source));
+
+const DEFAULT_ALLOWLIST_REGEXPS = DEFAULT_ALLOWLIST_PATTERN_SOURCE.map((source) => new RegExp(source, 'i'));
+
+const URI_HOST_REGEXPS = URI_HOST_ALLOWLIST.map((source) => new RegExp(source, 'i'));
+
+const KNOWN_EXAMPLE_SET = new Set(KNOWN_EXAMPLE_TOKENS);
+
+const TOKEN_DETECTOR_PLANS = TOKEN_DETECTORS.map((detector) => ({
+  detector,
+  regexp: new RegExp(detector.pattern, detector.flags ?? 'g'),
+  contextRegexp:
+    typeof detector.contextPattern === 'string' ? new RegExp(detector.contextPattern, 'i') : null,
+  valueGroup: Number.isInteger(detector.valueGroup) ? detector.valueGroup : 0,
+}));
 
 const SETS = {
   readCommands: new Set(READ_COMMAND_TOKENS),
@@ -132,13 +151,6 @@ function execAll(regex, text) {
   return results;
 }
 
-function firstStringGroup(groups) {
-  for (const group of Array.isArray(groups) ? groups : []) {
-    if (typeof group === 'string' && group.length > 0) return group;
-  }
-  return '';
-}
-
 function shannonEntropy(value) {
   if (typeof value !== 'string' || value.length === 0) return 0;
   const chars = Array.from(value);
@@ -156,6 +168,7 @@ function isPlaceholderValue(value, minLength) {
   if (typeof value !== 'string') return true;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length < minLength) return true;
+  if (trimmed.length > MAX_SECRET_VALUE_LENGTH) return true;
   const first = trimmed[0];
   let allSame = true;
   for (let i = 1; i < trimmed.length; i += 1) {
@@ -181,6 +194,211 @@ function isReferenceValue(value) {
   return false;
 }
 
+function isDefaultAllowlisted(value) {
+  for (const regexp of DEFAULT_ALLOWLIST_REGEXPS) {
+    if (regexp.test(value)) return true;
+  }
+  return false;
+}
+
+function charClassCount(value) {
+  let lower = false;
+  let upper = false;
+  let digit = false;
+  let symbol = false;
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code >= 97 && code <= 122) lower = true;
+    else if (code >= 65 && code <= 90) upper = true;
+    else if (code >= 48 && code <= 57) digit = true;
+    else symbol = true;
+  }
+  return (lower ? 1 : 0) + (upper ? 1 : 0) + (digit ? 1 : 0) + (symbol ? 1 : 0);
+}
+
+function containsSequentialRun(value, minRun) {
+  if (typeof value !== 'string' || value.length < minRun) return false;
+  const lower = value.toLowerCase();
+  let run = 1;
+  for (let index = 1; index < lower.length; index += 1) {
+    const delta = lower.charCodeAt(index) - lower.charCodeAt(index - 1);
+    run = delta === 1 || delta === -1 ? run + 1 : 1;
+    if (run >= minRun) return true;
+  }
+  return false;
+}
+
+function isRepeatedPattern(value) {
+  if (typeof value !== 'string' || value.length < 4) return false;
+  if (/^(.)\1+$/.test(value)) return true;
+  const maxUnit = Math.floor(value.length / 2);
+  for (let unit = 1; unit <= maxUnit; unit += 1) {
+    if (value.length % unit !== 0) continue;
+    let repeated = true;
+    for (let index = unit; index < value.length; index += 1) {
+      if (value[index] !== value[index % unit]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return true;
+  }
+  return false;
+}
+
+function isCamelCaseIdentifier(value) {
+  return /^[a-z][a-z]*(?:[A-Z][a-z]+){2,}$/.test(value) || /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(value);
+}
+
+function isWordSlug(value) {
+  return /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$/.test(value);
+}
+
+function isWordPhrase(value) {
+  return /^[A-Za-z]+(?:[ _-][A-Za-z]+)+$/.test(value) || /^[a-z]+$/.test(value);
+}
+
+function isPathLike(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (/^(?:\.{0,2}[\\/]|~[\\/]?|[A-Za-z]:[\\/])/.test(value)) return true;
+  return /^(?:file|https?):\/\//i.test(value);
+}
+
+function isBareExpressionLike(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (/[(){}[\]<>"'`]/.test(value)) return true;
+  if (value.includes('.')) return true;
+  return /=>|\?\?|\?\.|\|\||&&|::|->|\$\{|\{\{/.test(value);
+}
+
+function isQuotedExpressionLike(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (/\$\{|\{\{|`/.test(value)) return true;
+  return /^[\w$.]+\s*\(/.test(value);
+}
+
+function isLikelyRandomToken(value, options = {}) {
+  if (typeof value !== 'string' || value.length < 16) return false;
+  if (KNOWN_EXAMPLE_SET.has(value)) return false;
+  if (isPlaceholderValue(value, 8)) return false;
+  if (isRepeatedPattern(value)) return false;
+  if (containsSequentialRun(value, 5)) return false;
+  if (options.requireMixedClasses !== false && charClassCount(value) < 2) return false;
+  if (options.requireDigit !== false && !/[0-9]/.test(value)) return false;
+  const minEntropy = Number.isFinite(options.minEntropy) ? options.minEntropy : ENTROPY_THRESHOLDS.token;
+  return shannonEntropy(value) >= minEntropy;
+}
+
+function decodeBase64UrlJson(segment) {
+  try {
+    const text = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(text);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLikelyJwt(value) {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('.');
+  if (parts.length !== 3) return false;
+  if (parts.some((part) => part.length < 8)) return false;
+  if (isDefaultAllowlisted(value)) return false;
+  const header = decodeBase64UrlJson(parts[0]);
+  if (header === null || typeof header.alg !== 'string' || header.alg.length === 0) return false;
+  return decodeBase64UrlJson(parts[1]) !== null;
+}
+
+function hasPemBodyHint(body) {
+  const lower = body.toLowerCase();
+  for (const hint of PEM_BODY_HINTS) {
+    if (lower.includes(hint)) return true;
+  }
+  return false;
+}
+
+const TOKEN_VALIDATORS = {
+  'aws-access-key': (value) =>
+    /^(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|ASCA)[A-Z0-9]{16}$/.test(value) &&
+    !KNOWN_EXAMPLE_SET.has(value) &&
+    isLikelyRandomToken(value, { requireDigit: false, minEntropy: 3.0 }),
+  random: (value) => isLikelyRandomToken(value),
+  'slack-token': (value) => {
+    const suffix = value.slice(value.lastIndexOf('-') + 1);
+    return /^[A-Za-z0-9]{24,34}$/.test(suffix) && isLikelyRandomToken(suffix);
+  },
+  'telegram-bot-token': (value) => {
+    const separator = value.indexOf(':');
+    return separator > 0 && isLikelyRandomToken(value.slice(separator + 1));
+  },
+  jwt: (value) => isLikelyJwt(value),
+  none: () => true,
+};
+
+function validateTokenValue(detector, value) {
+  const validator = TOKEN_VALIDATORS[detector.validate] ?? TOKEN_VALIDATORS.random;
+  return validator(value, detector) === true;
+}
+
+function validateAssignmentValue(value, quoted, settings) {
+  if (typeof value !== 'string') return false;
+  const minLength = MIN_SECRET_VALUE_LENGTH;
+  if (value.length < minLength) return false;
+  if (value.length > MAX_SECRET_VALUE_LENGTH) return false;
+  if (isPlaceholderValue(value, minLength)) return false;
+  if (isReferenceValue(value)) return false;
+  if (isDefaultAllowlisted(value)) return false;
+  if (isRepeatedPattern(value)) return false;
+  if (containsSequentialRun(value, quoted ? 6 : 4)) return false;
+
+  if (quoted) {
+    if (isCamelCaseIdentifier(value)) return false;
+    if (isWordSlug(value)) return false;
+    if (isWordPhrase(value)) return false;
+    if (isPathLike(value)) return false;
+    if (isQuotedExpressionLike(value)) return false;
+    if (charClassCount(value) < 2) return false;
+    const threshold =
+      value.length < ENTROPY_THRESHOLDS.assignmentShortLength
+        ? ENTROPY_THRESHOLDS.assignmentShort
+        : ENTROPY_THRESHOLDS.assignment;
+    return shannonEntropy(value) >= threshold;
+  }
+
+  if (isBareExpressionLike(value)) return false;
+  if (isPathLike(value)) return false;
+  if (isCamelCaseIdentifier(value)) return false;
+  if (isWordSlug(value)) return false;
+  if (isWordPhrase(value)) return false;
+  if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) return false;
+  return shannonEntropy(value) >= ENTROPY_THRESHOLDS.assignmentUnquoted;
+}
+
+function validateUriPassword(value, settings) {
+  if (typeof value !== 'string') return false;
+  if (value.length < MIN_URI_PASSWORD_LENGTH) return false;
+  if (value.length > MAX_SECRET_VALUE_LENGTH) return false;
+  if (isPlaceholderValue(value, MIN_URI_PASSWORD_LENGTH)) return false;
+  if (isReferenceValue(value)) return false;
+  if (isDefaultAllowlisted(value)) return false;
+  if (isRepeatedPattern(value)) return false;
+  if (containsSequentialRun(value, 4)) return false;
+  if (isCamelCaseIdentifier(value) || isWordSlug(value) || isWordPhrase(value)) return false;
+  if (isBareExpressionLike(value)) return false;
+  if (charClassCount(value) < 2) return false;
+  return shannonEntropy(value) >= ENTROPY_THRESHOLDS.uriPassword;
+}
+
+function isAllowlistedUriHost(host) {
+  const hostname = String(host).replace(/^[^@]*@/, '').split(/[:/?#]/)[0];
+  if (hostname.length === 0) return false;
+  for (const regexp of URI_HOST_REGEXPS) {
+    if (regexp.test(hostname)) return true;
+  }
+  return false;
+}
+
 function isBase64Char(char) {
   if (char === undefined) return false;
   const code = char.charCodeAt(0);
@@ -189,6 +407,7 @@ function isBase64Char(char) {
   if (code >= 48 && code <= 57) return true;
   return char === '+' || char === '/' || char === '=';
 }
+
 
 function matchPrivateKeyPem(text) {
   const matches = [];
@@ -221,6 +440,10 @@ function matchPrivateKeyPem(text) {
     const endIndex = text.indexOf(endMarker, runEnd);
     if (endIndex < 0) continue;
 
+    const bodyText = text.slice(bodyStart, runEnd);
+    if (hasPemBodyHint(bodyText)) continue;
+    if (shannonEntropy(bodyText.replace(/\s+/g, '')) < ENTROPY_THRESHOLDS.pemBody) continue;
+
     const matchText = text.slice(header.index, endIndex + endMarker.length);
     matches.push({
       index: header.index,
@@ -229,6 +452,7 @@ function matchPrivateKeyPem(text) {
       highlightStart: 0,
       highlightEnd: matchText.length,
       previewText: headerText,
+      secretText: matchText,
     });
   }
   return matches;
@@ -392,18 +616,14 @@ function matchKeyMaterialCopy(text) {
   return scanCommandSegments(text, SETS.copyCommands);
 }
 
-function matchSecretAssignment(text) {
+function matchSecretAssignment(text, settings) {
   const matches = [];
   for (const raw of execAll(REGEX.secretAssignment, text)) {
-    const value = firstStringGroup(raw.groups);
-    if (!value || value.length < MIN_SECRET_VALUE_LENGTH) continue;
-    if (isPlaceholderValue(value, MIN_SECRET_VALUE_LENGTH)) continue;
-    if (isReferenceValue(value)) continue;
-    const threshold =
-      value.length < ENTROPY_THRESHOLDS.assignmentShortLength
-        ? ENTROPY_THRESHOLDS.assignmentShort
-        : ENTROPY_THRESHOLDS.assignment;
-    if (shannonEntropy(value) < threshold) continue;
+    const doubleQuoted = raw.groups[0];
+    const singleQuoted = raw.groups[1];
+    const quoted = typeof doubleQuoted === 'string' || typeof singleQuoted === 'string';
+    const value = quoted ? (typeof doubleQuoted === 'string' ? doubleQuoted : singleQuoted) : raw.groups[2];
+    if (!validateAssignmentValue(value, quoted, settings)) continue;
 
     const matchText = raw.matchText;
     let highlightStart = matchText.lastIndexOf(value);
@@ -414,35 +634,58 @@ function matchSecretAssignment(text) {
       highlightStart,
       highlightEnd: highlightStart + value.length,
       previewText: value,
+      secretText: value,
     });
   }
   return matches;
 }
 
-function matchApiTokenFormats(text) {
+function matchApiTokenFormats(text, settings) {
+  const disabled = new Set(Array.isArray(settings?.disabledDetectors) ? settings.disabledDetectors : []);
+  const found = [];
+  for (const plan of TOKEN_DETECTOR_PLANS) {
+    if (disabled.has(plan.detector.id)) continue;
+    for (const raw of execAll(plan.regexp, text)) {
+      const value = plan.valueGroup === 0 ? raw.matchText : raw.groups[plan.valueGroup - 1];
+      if (typeof value !== 'string' || value.length === 0) continue;
+      if (!validateTokenValue(plan.detector, value)) continue;
+      if (plan.contextRegexp !== null) {
+        const start = Math.max(0, raw.index - 80);
+        const end = Math.min(text.length, raw.index + raw.matchText.length + 80);
+        if (!plan.contextRegexp.test(text.slice(start, end))) continue;
+      }
+      let highlightStart = plan.valueGroup === 0 ? 0 : raw.matchText.indexOf(value);
+      if (highlightStart < 0) highlightStart = 0;
+      found.push({
+        index: raw.index,
+        matchText: raw.matchText,
+        highlightStart,
+        highlightEnd: highlightStart + value.length,
+        previewText: value,
+        secretText: value,
+        detector: plan.detector,
+      });
+    }
+  }
+  found.sort((left, right) => left.index - right.index);
   const matches = [];
-  for (const raw of execAll(REGEX.apiToken, text)) {
-    const token = raw.matchText;
-    if (isPlaceholderValue(token, 1)) continue;
-    if (shannonEntropy(token) < ENTROPY_THRESHOLDS.token) continue;
-    matches.push({
-      index: raw.index,
-      matchText: token,
-      highlightStart: 0,
-      highlightEnd: token.length,
-      previewText: token,
-    });
+  let reached = -1;
+  for (const candidate of found) {
+    if (candidate.index < reached) continue;
+    matches.push(candidate);
+    reached = candidate.index + candidate.matchText.length;
   }
   return matches;
 }
 
-function matchUriEmbeddedCredentials(text) {
+function matchUriEmbeddedCredentials(text, settings) {
   const matches = [];
   for (const raw of execAll(REGEX.uriEmbeddedCredentials, text)) {
-    const password = firstStringGroup(raw.groups);
-    if (!password || password.length < MIN_URI_PASSWORD_LENGTH) continue;
-    if (isPlaceholderValue(password, MIN_URI_PASSWORD_LENGTH)) continue;
-    if (isReferenceValue(password)) continue;
+    const password = raw.groups[0];
+    const host = raw.groups[1];
+    if (typeof host === 'string' && isAllowlistedUriHost(host)) continue;
+    if (!validateUriPassword(password, settings)) continue;
+
     const matchText = raw.matchText;
     let highlightStart = matchText.lastIndexOf(password);
     if (highlightStart < 0) highlightStart = 0;
@@ -452,6 +695,7 @@ function matchUriEmbeddedCredentials(text) {
       highlightStart,
       highlightEnd: highlightStart + password.length,
       previewText: password,
+      secretText: password,
     });
   }
   return matches;
@@ -588,6 +832,18 @@ function validateSettings(cfg) {
     }
   }
 
+  const detectorIds = new Set(TOKEN_DETECTOR_PLANS.map((plan) => plan.detector.id));
+  if (cfg.disabledDetectors !== undefined && cfg.disabledDetectors !== null) {
+    if (!Array.isArray(cfg.disabledDetectors)) {
+      throw new Error('content-guard: disabledDetectors must be an array of detector ids');
+    }
+    for (const id of cfg.disabledDetectors) {
+      if (typeof id !== 'string' || !detectorIds.has(id)) {
+        throw new Error(`content-guard: disabledDetectors contains unknown detector ${JSON.stringify(id)}`);
+      }
+    }
+  }
+
   for (const key of ['blockedStrings', 'blockedPatterns', 'allowedPatterns', 'allowedStrings', 'extraFileNames', 'disabledRules']) {
     const value = cfg[key];
     if (value === undefined || value === null) continue;
@@ -667,6 +923,9 @@ export function normalizeSettings(config, options = {}) {
     scanFileContents: boolSetting(cfg, 'scanFileContents'),
     maxFileScanBytes,
     skipAuxiliaryCalls: boolSetting(cfg, 'skipAuxiliaryCalls'),
+    disabledDetectors: Array.isArray(cfg.disabledDetectors)
+      ? cfg.disabledDetectors.filter((id) => TOKEN_DETECTOR_PLANS.some((plan) => plan.detector.id === id))
+      : [],
     blockedStrings: stringArray(cfg.blockedStrings),
 
     blockedPatterns: Array.isArray(cfg.blockedPatterns) ? [...cfg.blockedPatterns] : [],
@@ -792,7 +1051,11 @@ export function compilePlan(config) {
     });
   }
 
-  return { textRules, fileRules, fileNameRules, settings };
+  const detectors = TOKEN_DETECTOR_PLANS.map((plan) => plan.detector.id).filter(
+    (id) => !settings.disabledDetectors.includes(id),
+  );
+
+  return { textRules, fileRules, fileNameRules, detectors, settings };
 }
 
 function isExempt(plan, matchText) {
@@ -942,6 +1205,16 @@ function makeFinding(rule, kind, role, messageId, messageIndex, blockIndex, text
       maxHighlightChars: settings?.maxHighlightChars,
     }),
   };
+  const secretText = typeof match?.secretText === 'string' ? match.secretText : '';
+  if (secretText.length > 0) {
+    finding.valueHash = createHash('sha256').update(secretText).digest('hex').slice(0, 16);
+  } else if (typeof fileName === 'string' && fileName.length > 0) {
+    finding.valueHash = createHash('sha256').update(`file:${fileName}`).digest('hex').slice(0, 16);
+  }
+  if (match?.detector && typeof match.detector === 'object') {
+    finding.detector = match.detector.id;
+    if (match.detector.label) finding.detectorLabel = match.detector.label;
+  }
   if (typeof fileName === 'string' && fileName.length > 0) finding.fileName = fileName;
   return finding;
 }
@@ -951,7 +1224,7 @@ function findingKey(ruleId, kind, messageId, blockIndex) {
 }
 
 function findFirstMatch(plan, rule, text) {
-  const matches = rule.match(text);
+  const matches = rule.match(text, plan.settings ?? {});
   if (!Array.isArray(matches)) return null;
   for (const match of matches) {
     if (!match || typeof match !== 'object') continue;
@@ -1191,11 +1464,15 @@ export function fingerprintFindings(findings) {
   for (const finding of Array.isArray(findings) ? findings : []) {
     if (!isPlainObject(finding)) continue;
     const where = isPlainObject(finding.where) ? finding.where : {};
+    const valueKey =
+      typeof finding.valueHash === 'string' && finding.valueHash.length > 0
+        ? finding.valueHash
+        : [typeof where.messageId === 'string' ? where.messageId : '', Number.isInteger(where.blockIndex) ? where.blockIndex : 0].join(':');
     rows.push([
       typeof finding.ruleId === 'string' ? finding.ruleId : '',
+      typeof finding.detector === 'string' ? finding.detector : '',
       typeof where.kind === 'string' ? where.kind : '',
-      typeof where.messageId === 'string' ? where.messageId : '',
-      Number.isInteger(where.blockIndex) ? where.blockIndex : 0,
+      valueKey,
       typeof finding.fileName === 'string' ? finding.fileName : '',
     ]);
   }
@@ -1237,6 +1514,13 @@ function locationLabel(finding, lang) {
   return label;
 }
 
+function ruleLabelOf(finding, lang) {
+  const meta = RULE_META[finding.ruleId];
+  const base = meta?.label?.[lang] ?? (typeof finding.ruleId === 'string' ? finding.ruleId : '');
+  const detector = isPlainObject(finding.detectorLabel) ? finding.detectorLabel[lang] : '';
+  return typeof detector === 'string' && detector.length > 0 ? `${base} · ${detector}` : base;
+}
+
 function buildGroups(findings, lang) {
   const groups = [];
   const groupIndex = new Map();
@@ -1252,10 +1536,19 @@ function buildGroups(findings, lang) {
       typeof finding.confidence === 'string' && finding.confidence.length > 0
         ? finding.confidence
         : (meta?.confidence ?? 'high');
-    const key = `${ruleId}\u0000${category}\u0000${confidence}`;
+    const detector = typeof finding.detector === 'string' ? finding.detector : '';
+    const key = `${ruleId}\u0000${detector}\u0000${category}\u0000${confidence}`;
     let group = groupIndex.get(key);
     if (!group) {
-      group = { ruleId, category, confidence, count: 0, locations: [] };
+      group = {
+        ruleId,
+        detector,
+        detectorLabel: isPlainObject(finding.detectorLabel) ? finding.detectorLabel : undefined,
+        category,
+        confidence,
+        count: 0,
+        locations: [],
+      };
       groupIndex.set(key, group);
       groups.push(group);
     }
@@ -1267,8 +1560,7 @@ function buildGroups(findings, lang) {
 }
 
 function formatGroup(group, lang) {
-  const meta = RULE_META[group.ruleId];
-  const ruleLabel = meta?.label?.[lang] ?? group.ruleId;
+  const ruleLabel = ruleLabelOf(group, lang);
   const confidenceLabel = CONFIDENCE_LABELS[group.confidence]?.[lang] ?? group.confidence;
   const separator = lang === 'zh' ? '、' : ', ';
   const locations =
@@ -1325,8 +1617,7 @@ function renderHighlighted(findings, lang, options) {
   const shown = findings.slice(0, options.maxFindings);
   shown.forEach((finding, index) => {
     if (!isPlainObject(finding)) return;
-    const meta = RULE_META[finding.ruleId];
-    const ruleLabel = meta?.label?.[lang] ?? (typeof finding.ruleId === 'string' ? finding.ruleId : '');
+    const ruleLabel = ruleLabelOf(finding, lang);
     const confidenceLabel = CONFIDENCE_LABELS[finding.confidence]?.[lang] ?? (finding.confidence ?? '');
     const marker = lang === 'zh' ? (NUMBER_MARKERS[index] ?? `${index + 1}.`) : `${index + 1})`;
     const location = locationLabel(finding, lang);

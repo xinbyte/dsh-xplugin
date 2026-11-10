@@ -1,6 +1,6 @@
 {
   "name": "dsh-content-guard",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "发往模型 API 的内容审查。",
   "type": "module",
   "main": "lib/index.js",

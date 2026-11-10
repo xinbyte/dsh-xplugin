@@ -181,17 +181,46 @@ export const PLACEHOLDER_HINTS = [
   'dummy',
   'fake',
   'test',
+  'demo',
   'xxx',
   'your-',
   'your_',
+  'yourkey',
   'placeholder',
   'redacted',
   'replace',
   'changeme',
   'change-me',
+  'change_me',
   'todo',
   'fixme',
+  'notreal',
+  'not-real',
+  'not_real',
+  'notareal',
+  'synthetic',
+  'fixture',
+  'mock',
+  'stub',
+  'localhost',
+  'password',
+  'passwd',
+  'passphrase',
+  'pwd',
+  'secret',
+  'token',
+  'apikey',
+  'api-key',
+  'api_key',
+  'credential',
+  'insert',
+  'here',
+  'undefined',
+  'null',
+  'none',
 ];
+
+export const PEM_BODY_HINTS = ['synthetic', 'fixture', 'notareal', 'not-a-real', 'placeholder', 'example', 'dummy'];
 
 export const PEM_BODY_WINDOW = 200;
 
@@ -201,13 +230,18 @@ export const PEM_BODY_SCAN_LIMIT = 65536;
 
 export const MIN_SECRET_VALUE_LENGTH = 12;
 
+export const MAX_SECRET_VALUE_LENGTH = 256;
+
 export const MIN_URI_PASSWORD_LENGTH = 8;
 
 export const ENTROPY_THRESHOLDS = {
   token: 3.2,
-  assignment: 2.2,
+  assignment: 2.8,
   assignmentShort: 3.0,
-  assignmentShortLength: 16,
+  assignmentShortLength: 20,
+  assignmentUnquoted: 3.2,
+  uriPassword: 2.8,
+  pemBody: 4.0,
 };
 
 export const EXCERPT_LIMITS = {
@@ -278,28 +312,226 @@ export const KEY_PATH_EXCLUDED_SUFFIXES = ['.pub', '.crt', '.cer'];
 export const KEY_PATH_EXCLUDED_BASENAMES = ['authorized_keys', 'known_hosts'];
 
 export const REFERENCE_VALUE_PATTERN_SOURCE = [
-  String.raw`^process\.env\.[A-Za-z_$][\w$]*(?:\.[\w$]+)*$`,
+  String.raw`^process\.env(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])(?:\.[\w$]+)*$`,
+  String.raw`^import\.meta\.env(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])$`,
   String.raw`^os\.environ(?:\[[^\]]*\]|\.[A-Za-z_]\w*)$`,
+  String.raw`^(?:os\.)?(?:getenv|getEnvironmentVariable)\s*\(.*\)$`,
+  String.raw`^(?:Deno|Bun)\.env(?:\.get\s*\(.*\)|\.[A-Za-z_]\w*)$`,
   String.raw`^\$[A-Za-z_]\w*$`,
   String.raw`^\$\{[^}]+\}$`,
   String.raw`^\{\{[^}]+\}\}$`,
-  String.raw`^(?:getenv|getEnvironmentVariable)\s*\(.*\)$`,
-  String.raw`^[A-Za-z_$][\w$.]*\s*\(.*\)$`,
-  String.raw`^(?:config|vault|secrets|settings|env|ctx|process|this|self|window|globalThis)\.[A-Za-z_$][\w$.]*$`,
-  String.raw`^[A-Z][A-Z0-9_]{2,}$`,
+  String.raw`^%[A-Za-z_]\w*%$`,
   String.raw`^<[^>]*>$`,
+  String.raw`^\*{3,}$`,
+  String.raw`^[A-Za-z_$][\w$.]*\s*\(.*\)$`,
+  String.raw`^(?:config|options|opts|vault|secrets|settings|env|ctx|context|this|self|window|globalThis|props|state)\.[A-Za-z_$][\w$.]*(?:\(.*\)|\[[^\]]*\])?$`,
+  String.raw`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$`,
+  String.raw`^[A-Z][A-Z0-9_]{2,}$`,
+];
+
+export const DEFAULT_ALLOWLIST_PATTERN_SOURCE = [
+  String.raw`^(?:true|false|yes|no|on|off|auto|default|none|null|nil|undefined|string|number|boolean)$`,
+  String.raw`^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$`,
+  String.raw`^[a-z]+(?:[A-Z][a-z0-9]*)+$`,
+  String.raw`^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$`,
+  String.raw`^[A-Za-z]+(?:[ _-][A-Za-z]+)+$`,
+  String.raw`^[a-z]+$`,
+  String.raw`^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.`,
+  String.raw`^(?:https?|ftp|ssh|git|redis|amqp|postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/`,
+  String.raw`^(?:\.{0,2}[\\/]|[A-Za-z]:[\\/])`,
+  String.raw`(?:^|[-_.])(?:example|sample|dummy|fake|demo|test|placeholder|redacted|changeme)(?:$|[-_.])`,
+];
+
+export const KNOWN_EXAMPLE_TOKENS = [
+  'AKIAIOSFODNN7EXAMPLE',
+  'AKIAI44QH8DHBEXAMPLE',
+  'ASIAIOSFODNN7EXAMPLE',
+  'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+];
+
+export const URI_HOST_ALLOWLIST = [
+  String.raw`^(?:example\.(?:com|org|net|edu)|host|localhost|127\.0\.0\.1|0\.0\.0\.0)$`,
 ];
 
 export const PATTERN_SOURCE = {
 
   pemPrivateKeyHeader: String.raw`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`,
 
-  secretAssignment: String.raw`(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|token|client[_-]?secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?token|secret[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|signing[_-]?key|encryption[_-]?key)(?![A-Za-z0-9])["']?[ \t]*[:=][ \t]*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([^\s"',;]{12,}))`,
+  secretAssignment: String.raw`(?<![A-Za-z0-9])(?:password|passwd|passphrase|pwd|secret|token|client[_-]?secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?token|secret[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|signing[_-]?key|encryption[_-]?key|master[_-]?key|service[_-]?key|account[_-]?key)(?![A-Za-z0-9])["']?[ \t]*[:=][ \t]*(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([^\s"',;]{12,}))`,
 
-  apiToken: String.raw`(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})`,
-
-  uriEmbeddedCredentials: String.raw`https?:\/\/[^\s\/:@]+:([^\s\/@]+)@[^\s\/]+`,
+  uriEmbeddedCredentials: String.raw`https?:\/\/[^\s\/:@]+:([^\s\/@]+)@([^\s\/]+)`,
 };
+
+export const TOKEN_DETECTORS = [
+  {
+    id: 'aws-access-key',
+    label: { zh: 'AWS 访问密钥', en: 'AWS access key' },
+    pattern: String.raw`(?<![A-Za-z0-9])(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|ASCA)[A-Z0-9]{16}(?![A-Za-z0-9])`,
+    validate: 'aws-access-key',
+  },
+  {
+    id: 'aws-secret-key',
+    label: { zh: 'AWS 密钥', en: 'AWS secret key' },
+    pattern: String.raw`(?:aws_secret_access_key|aws_secret_key|secret_access_key)["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9/+=]{40})["']?`,
+    flags: 'gi',
+    valueGroup: 1,
+    validate: 'random',
+  },
+  {
+    id: 'gcp-api-key',
+    label: { zh: 'GCP API 密钥', en: 'GCP API key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'github-token',
+    label: { zh: 'GitHub token', en: 'GitHub token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})(?![A-Za-z0-9_])`,
+    validate: 'random',
+  },
+  {
+    id: 'gitlab-token',
+    label: { zh: 'GitLab token', en: 'GitLab token' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'slack-token',
+    label: { zh: 'Slack token', en: 'Slack token' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])xox[baprs]-(?:[0-9]{10,13}-){1,2}[A-Za-z0-9]{24,34}(?![A-Za-z0-9])`,
+    validate: 'slack-token',
+  },
+  {
+    id: 'slack-webhook',
+    label: { zh: 'Slack webhook', en: 'Slack webhook' },
+    pattern: String.raw`https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9_]{8,12}\/B[A-Za-z0-9_]{8,12}\/[A-Za-z0-9_]{20,32}`,
+    validate: 'none',
+  },
+  {
+    id: 'discord-webhook',
+    label: { zh: 'Discord webhook', en: 'Discord webhook' },
+    pattern: String.raw`https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/[0-9]{17,20}\/[A-Za-z0-9_-]{60,}`,
+    validate: 'none',
+  },
+  {
+    id: 'stripe-key',
+    label: { zh: 'Stripe 密钥', en: 'Stripe key' },
+    pattern: String.raw`(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,40}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'anthropic-key',
+    label: { zh: 'Anthropic 密钥', en: 'Anthropic key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'openrouter-key',
+    label: { zh: 'OpenRouter 密钥', en: 'OpenRouter key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])sk-or-v1-[a-f0-9]{64}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'groq-key',
+    label: { zh: 'Groq 密钥', en: 'Groq key' },
+    pattern: String.raw`(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{52}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'openai-project-key',
+    label: { zh: 'OpenAI 项目密钥', en: 'OpenAI project key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'openai-key',
+    label: { zh: 'OpenAI 密钥', en: 'OpenAI key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{20,}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'npm-token',
+    label: { zh: 'npm token', en: 'npm token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'pypi-token',
+    label: { zh: 'PyPI token', en: 'PyPI token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'huggingface-token',
+    label: { zh: 'Hugging Face token', en: 'Hugging Face token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{34,64}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'jwt',
+    label: { zh: 'JWT', en: 'JWT' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])`,
+    validate: 'jwt',
+  },
+  {
+    id: 'age-secret-key',
+    label: { zh: 'age 私钥', en: 'age secret key' },
+    pattern: String.raw`(?<![A-Za-z0-9-])AGE-SECRET-KEY-1[0-9A-Z]{58}(?![A-Za-z0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'google-oauth-secret',
+    label: { zh: 'Google OAuth 密钥', en: 'Google OAuth secret' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])GOCSPX-[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'digitalocean-token',
+    label: { zh: 'DigitalOcean token', en: 'DigitalOcean token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])dop_v1_[a-f0-9]{64}(?![a-f0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'shopify-token',
+    label: { zh: 'Shopify token', en: 'Shopify token' },
+    pattern: String.raw`(?<![A-Za-z0-9_])shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}(?![a-fA-F0-9])`,
+    validate: 'random',
+  },
+  {
+    id: 'sendgrid-key',
+    label: { zh: 'SendGrid 密钥', en: 'SendGrid key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])`,
+    validate: 'random',
+  },
+  {
+    id: 'telegram-bot-token',
+    label: { zh: 'Telegram bot token', en: 'Telegram bot token' },
+    pattern: String.raw`(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])`,
+    validate: 'telegram-bot-token',
+  },
+  {
+    id: 'twilio-key',
+    label: { zh: 'Twilio 密钥', en: 'Twilio key' },
+    pattern: String.raw`(?<![A-Za-z0-9])SK[0-9a-fA-F]{32}(?![A-Za-z0-9])`,
+    contextPattern: String.raw`twilio|account[_-]?sid|auth[_-]?token`,
+    validate: 'random',
+  },
+  {
+    id: 'datadog-api-key',
+    label: { zh: 'Datadog API 密钥', en: 'Datadog API key' },
+    pattern: String.raw`(?:dd_api_key|datadog_api_key)["']?[ \t]*[:=][ \t]*["']?([a-f0-9]{32})["']?`,
+    flags: 'gi',
+    valueGroup: 1,
+    validate: 'random',
+  },
+  {
+    id: 'azure-storage-key',
+    label: { zh: 'Azure 存储密钥', en: 'Azure storage key' },
+    pattern: String.raw`AccountKey=([A-Za-z0-9+/]{86,88}=)`,
+    valueGroup: 1,
+    validate: 'random',
+  },
+];
 
 export const ROLE_LABELS = {
   user: { zh: '用户消息', en: 'user message' },
@@ -333,6 +565,7 @@ export const DEFAULT_SETTINGS = {
   scanFileContents: true,
   maxFileScanBytes: 65536,
   skipAuxiliaryCalls: true,
+  disabledDetectors: [],
   blockedStrings: [],
   blockedPatterns: [],
   allowedPatterns: [],
