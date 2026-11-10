@@ -18,7 +18,7 @@ import {
   fingerprintFindings,
   formatFindings,
 } from '../lib/scanner.js';
-import { RULE_META, RULE_ORDER } from '../lib/rules.js';
+import { RULE_META, RULE_ORDER, TOKEN_DETECTORS } from '../lib/rules.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCANNER_PATH = path.join(HERE, '..', 'lib', 'scanner.js');
@@ -29,9 +29,12 @@ const PEM_END = '-----END ' + 'RSA PRIVATE KEY' + '-----';
 
 const PEM_BODY = 'MIIE' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6'.repeat(4);
 
+const RANDOM_B64 =
+  'jCvizt7CannWwvmJDiBr0FTPt6sjVKYOhp2s3PngSKncevjpaloupPxWqO1o1WmKSukPDKLKM1FR2y6WoxfNq2FBqoypDMlZp5kSTues9rXs1AZbZVhK39Gpmn2A5IJe';
+
 const FAKE_PASSWORD = 'S3cr3t-P@ssw0rd-2026';
 
-const FAKE_SK_TOKEN = 'sk-' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4p5Q6r7S8';
+const FAKE_SK_TOKEN = 'sk-' + 'AqwAHtOOl3AFZkPwKMi0Mt1k9VvTGLW9';
 
 const FAKE_JWT = [
   'eyJhbGciOiJIUzI1NiJ9',
@@ -41,17 +44,21 @@ const FAKE_JWT = [
 
 const TOKENS = {
   sk: FAKE_SK_TOKEN,
-  skLive: 'sk_live_' + '51H8xYzA2bC4dE6fG8hI0jK',
-  ghp: 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4p5Q6r7S8',
-  githubPat: 'github_pat_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4p5Q6',
-  glpat: 'glpat-' + 'xY9zA2bC4dE6fG8hI0jK',
-  npm: 'npm_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5',
-  pypi: 'pypi-' + 'AgEIcHlwaS5vcmcA1b2C3d4E5f6G7h8I9j0',
-  hf: 'hf_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9',
-  aiza: 'AIza' + 'B1c2D3e4F5g6H7i8J9k0L1m2N3o4P5q6R7s8',
-  xoxb: 'xoxb-' + '1234567890-AbCdEfGhIjKl',
+  skLive: 'sk_live_ZF3EMmxjpxw6BgsIotHhs7Xl',
+  ghp: 'ghp_kB8nE9XAQGwcjnDJwIlbKj9WzpVJpI3lTa43',
+  githubPat:
+    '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',
+  glpat: 'glpat-gV0QBtfggys2QYl1sLi3',
+  npm: 'npm_FtGFIHK71fSyuXuO2UwXgqD4RD9tg93oZxtB',
+  pypi: 'pypi-AgEIcHlwaS5vcmczlWNKLmshRl-I7QsiXqxoimVguryrmAK4nCrPbjyALotVtns2V_Our83yUZd',
+  hf: 'hf_z52XmnlM6WQHK1WKrZXzBh1kC6ApOlc5Wx',
+  aiza: 'AIza9aaZJyUMKOCVLHO6es9Wm23ultSDMT3gAbu',
+  xoxb: 'xoxb-123456789012-987654321098-K5ZL99umnSekS4Hl1rboqlIL',
+  openrouter: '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',
+  groq: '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',
   jwt: FAKE_JWT,
-  akia: 'AKIA' + 'ABCDEFGHIJKLMNOP',
+  akia: 'AKIA7PUHVFTLKX1LT16B',
+  awsSecret: 'aws_secret_access_key = /a1MVHCchaa1PVb3z2HAxz3+lpUtAyCeTfGfGOD8',
 };
 
 function wrap(text, width = 64) {
@@ -214,6 +221,7 @@ test('compilePlan() 默认（standard）规则集合与 settings 默认值', () 
   assert.equal(settings.failClosedOnError, true);
   assert.equal(settings.locale, 'zh');
   assert.deepEqual(settings.disabledRules, []);
+  assert.deepEqual(settings.disabledDetectors, []);
   assert.deepEqual(settings.allowedStrings, []);
 });
 
@@ -391,8 +399,8 @@ test('private-key-pem：≥128 字符 base64 正文 + 匹配 END 标记才命中
 test('private-key-pem：128 字符正文边界（127 不命中 / 128 命中 / 跨空白计数）', () => {
   const plan = compilePlan();
   const header = [PEM_HEADER];
-  const exact = 'MIIE' + 'A'.repeat(124);
-  const short = 'MIIE' + 'A'.repeat(123);
+  const exact = RANDOM_B64.slice(0, 128);
+  const short = RANDOM_B64.slice(0, 127);
   assert.equal(scanMessages(textMessage([header[0], short, PEM_END].join('\n')), plan).length, 0);
   assert.equal(scanMessages(textMessage([header[0], exact, PEM_END].join('\n')), plan).length, 1);
 
@@ -567,8 +575,8 @@ test('key-material-copy：公钥复制不命中；低置信元数据正确', () 
 test('secret-assignment：真实赋值命中（含 JSON / ENV / 引号形态）', () => {
   const hits = [
     'password = ' + FAKE_PASSWORD,
-    'api_key: "abcd1234abcd1234"',
-    'export TOKEN=abcdefghijklmnop',
+    'api_key: "Yq4#nB7xT2mK"',
+    'export TOKEN=k9Xf2LmQ8vRt4WzN',
     '{"client_secret": "s3cr3tValue1234"}',
     'password: "Zq7#vLm2!pX9"',
   ];
@@ -588,6 +596,12 @@ test('secret-assignment：占位符 / 短值 / 低熵不命中', () => {
     'password = REPLACE_ME_NOW',
     'password: "abababababababab"',
     'api_key: "changeme-please-123"',
+    'api_key: "abcd1234abcd1234"',
+    'export TOKEN=abcdefghijklmnop',
+    'password = "the quick brown fox"',
+    'token = process.env[options.tokenEnv]',
+    "credentials': matchUriEmbeddedCredentials",
+    'PWD=/data/dsh/home/dsh-set-workstation',
   ];
   for (const text of misses) {
     assert.equal(hasRule(scanText(text), 'secret-assignment'), false, text);
@@ -622,7 +636,7 @@ test('secret-assignment：excerpt 只高亮值本身', () => {
   assert.ok(excerpt.highlightStart > 0);
 });
 
-test('api-token-formats：sk-/sk_live_/ghp_/github_pat_/glpat-/npm_/pypi-/hf_/AKIA/AIza/xoxb-/JWT 命中', () => {
+test('api-token-formats：sk-/sk_live_/ghp_/github_pat_/glpat-/npm_/pypi-/hf_/AKIA/AIza/xoxb-/JWT/AWS 密钥命中', () => {
   for (const [name, token] of Object.entries(TOKENS)) {
     assert.equal(hasRule(scanText(token), 'api-token-formats'), true, name);
   }
@@ -637,7 +651,9 @@ test('api-token-formats：占位示例 / 低熵 / 过短 / 词内伪前缀不命
     'sk-' + 'ab'.repeat(20),
     'npm_' + 'a'.repeat(36),
     'AKIA' + 'IOSFODNN7EXAMPLE',
+    'AKIA' + 'ABCDEFGHIJKLMNOP',
     'task-foo-bar-baz-qux-quux',
+    'https://user:password@host',
   ];
   for (const text of misses) {
     assert.equal(hasRule(scanText(text), 'api-token-formats'), false, text);
@@ -654,11 +670,11 @@ test('api-token-formats：附件内容里的 token 由 high 规则命中', () =>
 
 test('uri-embedded-credentials：user:password@host 命中并高亮密码', () => {
   const plan = compilePlan();
-  const url = ['https://', 'deploy', ':', 'password123', '@', 'example.com', '/repo'].join('');
+  const url = ['https://', 'deploy', ':', 'Xk9#mQ2vLp7', '@', 'db.internal:5432', '/repo'].join('');
   const findings = scanMessages(textMessage(url), plan);
   assert.equal(hasRule(findings, 'uri-embedded-credentials'), true);
   const { excerpt } = findings[0];
-  assert.equal(excerpt.matched.slice(excerpt.highlightStart, excerpt.highlightEnd), 'password123');
+  assert.equal(excerpt.matched.slice(excerpt.highlightStart, excerpt.highlightEnd), 'Xk9#mQ2vLp7');
 });
 
 test('uri-embedded-credentials：无密码 / 密码过短 / 占位 / 变量引用不命中', () => {
@@ -1237,9 +1253,9 @@ test('allowedStrings 豁免命中的字面量与 secret 值', () => {
 });
 
 test('allowedPatterns 按命中子串豁免（不同命中互不影响）', () => {
-  const allowedUrl = ['https://', 'deploy', ':', 'password123', '@', 'example.com', '/repo'].join('');
-  const deniedUrl = ['https://', 'deploy', ':', 'password123', '@', 'evil.example.net', '/repo'].join('');
-  const plan = compilePlan({ allowedPatterns: ['example\\.com'] });
+  const allowedUrl = ['https://', 'deploy', ':', 'Xk9#mQ2vLp7', '@', 'api.internal', '/repo'].join('');
+  const deniedUrl = ['https://', 'deploy', ':', 'Xk9#mQ2vLp7', '@', 'evil.other.net', '/repo'].join('');
+  const plan = compilePlan({ allowedPatterns: ['api\\.internal'] });
   assert.deepEqual(scanMessages(textMessage(allowedUrl), plan), []);
 
   const mixed = scanMessages(textMessage(allowedUrl + ' 和 ' + deniedUrl), plan);
@@ -1310,4 +1326,129 @@ test('单段文本扫描上限 2 MiB：超出部分不扫描', () => {
   assert.ok(filler.length > 2 * 1024 * 1024);
   assert.deepEqual(scanText(filler + token), [], 'token beyond the 2 MiB cap is not scanned');
   assert.ok(scanText(token + ' ' + filler).some((finding) => finding.ruleId === 'api-token-formats'));
+});
+
+const PRECISION_FALSE_POSITIVES = [
+  "const matchers = {\n  'uri-embedded-credentials': matchUriEmbeddedCredentials,\n  secret: getSecretValue,\n};",
+  'token = process.env[options.tokenEnv]',
+  'const token = process.env[options.tokenEnv]',
+  'PWD=/data/dsh/home/dsh-set-workstation',
+  "secret = request.headers['apikey']",
+  'const secret = get_secret_key()',
+  'password: process.env.DB_PASSWORD',
+  'token = getAccessToken()',
+  'secret: "${SECRET}"',
+  'token = $DB_TOKEN',
+  'token = {{ vault_token }}',
+  'password: "DB_PASSWORD_VALUE"',
+  'token = config.apiToken',
+  'token = options.token',
+  'token = os.environ["DB_TOKEN"]',
+  'https://user:password@host/repo',
+  '文档里的占位 URL 形如 https://user:password@host，把密码部分换掉即可',
+  'deploy:password123@example.com（文档示例）',
+  'AWS 文档示例 AKIAIOSFODNN7EXAMPLE',
+  'Fixture value: AKIAABCDEFGHIJKLMNOP is sequential and not a real key',
+  'task-foo-bar-baz-qux-quux',
+  'password = "the quick brown fox"',
+  'api_key: "abcd1234abcd1234"',
+  'export TOKEN=abcdefghijklmnop',
+  'sk-learn-pipeline-deployment-guide',
+  'cat ~/.ssh/config',
+  'cat ~/.ssh/id_rsa.pub',
+  'cat README.md | grep id_rsa',
+  'openssl x509 -in cert.pem -text -noout',
+  "ssh -F /home/user/.ssh/config prod-db 'systemctl status nginx'",
+  '从文档复制：-----BEGIN RSA PRIVATE KEY-----（示例，正文省略）',
+  'logging: debug\ntimeout: 30000\nretries: 3',
+  'token_type: bearer',
+  'secret_name: my-app-secret',
+  'max_tokens=1024',
+  'password_policy: strong',
+  'Authorization: Bearer <token>',
+  [
+    'Fixture PEM (synthetic, contains marker words):',
+    PEM_HEADER,
+    'MIIEowIBAAKCAQEAe2eSyntheticFixtureNotARealKey0123456789ABCDEFAA',
+    'ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789012345AB',
+    'AbCdEfGhIjKlMnOpQrStUvWxYzE2ESYNTHETICKEYBODY0123456789abcdefQrS',
+    'ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJjIiHhGgFfEeDdCcBbAa9876543210+/',
+    PEM_END,
+  ].join('\n'),
+];
+
+test('精度语料：真实 session 日志里的误报全部放行（standard）', () => {
+  for (const text of PRECISION_FALSE_POSITIVES) {
+    assert.deepEqual(scanText(text), [], text.slice(0, 80));
+  }
+});
+
+test('精度语料：真实凭证形态仍然命中，并带上具体 detector', () => {
+  const cases = [
+    ['password = ' + FAKE_PASSWORD, 'secret-assignment', undefined],
+    ['password: "Zq7#vLm2!pX9"', 'secret-assignment', undefined],
+    ['{"client_secret": "s3cr3tValue1234"}', 'secret-assignment', undefined],
+    ['export TOKEN=k9Xf2LmQ8vRt4WzN', 'secret-assignment', undefined],
+    [TOKENS.sk, 'api-token-formats', 'openai-key'],
+    [TOKENS.skLive, 'api-token-formats', 'stripe-key'],
+    [TOKENS.ghp, 'api-token-formats', 'github-token'],
+    [TOKENS.githubPat, 'api-token-formats', 'github-token'],
+    [TOKENS.glpat, 'api-token-formats', 'gitlab-token'],
+    [TOKENS.npm, 'api-token-formats', 'npm-token'],
+    [TOKENS.pypi, 'api-token-formats', 'pypi-token'],
+    [TOKENS.hf, 'api-token-formats', 'huggingface-token'],
+    [TOKENS.aiza, 'api-token-formats', 'gcp-api-key'],
+    [TOKENS.xoxb, 'api-token-formats', 'slack-token'],
+    [TOKENS.jwt, 'api-token-formats', 'jwt'],
+    [TOKENS.openrouter, 'api-token-formats', 'openrouter-key'],
+    [TOKENS.groq, 'api-token-formats', 'groq-key'],
+    [TOKENS.akia, 'api-token-formats', 'aws-access-key'],
+    ['123456789:AAUEPLNB3AoI0Kta4PeYfgmjWtU4IvvaKqN', 'api-token-formats', 'telegram-bot-token'],
+    [TOKENS.awsSecret, 'api-token-formats', 'aws-secret-key'],
+    ['https://deploy:Xk9#mQ2vLp7@db.internal:5432/repo', 'uri-embedded-credentials', undefined],
+    [fakePem(), 'private-key-pem', undefined],
+    ['cat ~/.ssh/id_ed25519', 'key-material-read', undefined],
+  ];
+  for (const [text, ruleId, detector] of cases) {
+    const findings = scanText(text);
+    assert.equal(hasRule(findings, ruleId), true, text);
+    if (detector !== undefined) {
+      const finding = findings.find((entry) => entry.ruleId === ruleId);
+      assert.equal(finding.detector, detector, text);
+      assert.equal(typeof finding.detectorLabel.zh, 'string');
+      assert.equal(typeof finding.detectorLabel.en, 'string');
+    }
+  }
+});
+
+test('detector 列表：默认全开，disabledDetectors 只关闭指定厂商，未知 id 拒绝', () => {
+  const plan = compilePlan();
+  assert.deepEqual(
+    plan.detectors,
+    TOKEN_DETECTORS.map((detector) => detector.id),
+  );
+
+  const withoutGithub = compilePlan({ disabledDetectors: ['github-token'] });
+  assert.equal(hasRule(scanText(TOKENS.ghp, { disabledDetectors: ['github-token'] }), 'api-token-formats'), false);
+  assert.equal(hasRule(scanText(TOKENS.npm, { disabledDetectors: ['github-token'] }), 'api-token-formats'), true);
+  assert.equal(withoutGithub.detectors.includes('github-token'), false);
+
+  assert.throws(
+    () => scanner.normalizeSettings({ disabledDetectors: ['no-such-detector'] }, { strict: true }),
+    /unknown detector/,
+  );
+});
+
+test('弹窗分组按具体 detector 拆分并显示厂商名', () => {
+  const plan = compilePlan();
+  const findings = scanMessages(
+    [
+      { role: 'user', content: [{ type: 'text', text: TOKENS.ghp }] },
+      { role: 'user', content: [{ type: 'text', text: TOKENS.npm }] },
+    ],
+    plan,
+  );
+  const { reason } = formatFindings(findings, 'zh', {});
+  assert.match(reason, /API token · GitHub token/);
+  assert.match(reason, /API token · npm token/);
 });

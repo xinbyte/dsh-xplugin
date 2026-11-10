@@ -98,6 +98,8 @@ const SECRET_ASSIGNMENT = 'password: "S3cr3t-P@ssw0rd-2026"'
 
 const ENV_ASSIGNMENT = 'password: process.env.DB_PASSWORD'
 
+const OPENROUTER_KEY = ['sk-or-v1-', '1d965daf568ec9ad5f78058845a8549cfdbec6d473eef469eb10569c640219a8'].join('')
+
 const FALSE_POSITIVE_CORPUS = [
 	ENV_ASSIGNMENT,
 	'token = getToken()',
@@ -110,6 +112,37 @@ const FALSE_POSITIVE_CORPUS = [
 	'openssl x509 -in cert.pem -text -noout',
 	'从文档复制：' + PEM_MARKER + '（示例，正文省略）',
 	'AWS 文档示例 AKIAIOSFODNN7EXAMPLE',
+	"const matchers = {\n  'uri-embedded-credentials': matchUriEmbeddedCredentials,\n  secret: getSecretValue,\n};",
+	'token = process.env[options.tokenEnv]',
+	'PWD=/data/dsh/home/dsh-set-workstation',
+	"secret = request.headers['apikey']",
+	'const secret = get_secret_key()',
+	'token = $DB_TOKEN',
+	'token = {{ vault_token }}',
+	'password: "DB_PASSWORD_VALUE"',
+	'token = config.apiToken',
+	'token = os.environ["DB_TOKEN"]',
+	'https://user:password@host/repo',
+	'文档里的占位 URL 形如 https://user:password@host，把密码部分换掉即可',
+	'deploy:password123@example.com（文档示例）',
+	'Fixture value: AKIAABCDEFGHIJKLMNOP is sequential and not a real key',
+	'password = "the quick brown fox"',
+	'api_key: "abcd1234abcd1234"',
+	'export TOKEN=abcdefghijklmnop',
+	'sk-learn-pipeline-deployment-guide',
+	'token_type: bearer',
+	'secret_name: my-app-secret',
+	'password_policy: strong',
+	'Authorization: Bearer <token>',
+	[
+		'Fixture PEM with marker words (synthetic):',
+		PEM_MARKER,
+		'MIIEowIBAAKCAQEAe2eSyntheticFixtureNotARealKey0123456789ABCDEFAA',
+		'ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789012345AB',
+		'AbCdEfGhIjKlMnOpQrStUvWxYzE2ESYNTHETICKEYBODY0123456789abcdefQrS',
+		'ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJjIiHhGgFfEeDdCcBbAa9876543210+/',
+		['-----END ', 'RSA PRIVATE KEY-----'].join(''),
+	].join('\n'),
 ]
 
 function userMessage(text, id = 'm-1') {
@@ -468,6 +501,21 @@ test('读取私钥的命令命中（critical：对密文的读取）', async () 
 	assert.equal(error.code, 'CONTENT_GUARD_BLOCKED')
 })
 
+test('新增厂商检测器：OpenRouter/Groq token 命中', async () => {
+	const groqKey = ['gsk_', 'vlgoga4F12UxqXlx3lXX3TnLKGR5f3t4U0r4mZx0aBDiqQg8Ga8l'].join('')
+	const ctx = makeCtx({ approval: makeApproval('rejected'), agents: agentsFor() })
+	apply(ctx, { mode: 'block' })
+	const error = await rejectionOf(streamOf(ctx, optionsOf([userMessage(OPENROUTER_KEY)])).iterable)
+	assert.equal(error.code, 'CONTENT_GUARD_BLOCKED')
+	assert.match(error.message, /OpenRouter/)
+
+	const groqCtx = makeCtx({ approval: makeApproval('rejected'), agents: agentsFor() })
+	apply(groqCtx, { mode: 'block' })
+	const groqError = await rejectionOf(streamOf(groqCtx, optionsOf([userMessage(groqKey)])).iterable)
+	assert.equal(groqError.code, 'CONTENT_GUARD_BLOCKED')
+	assert.match(groqError.message, /Groq/)
+})
+
 test('不涉及密钥的 SSH 操作放行（ssh 命令 / -F 配置 / ssh config 片段）', async () => {
 	for (const text of [SAFE_SSH_COMMAND, 'cat ~/.ssh/config', SSH_CONFIG, 'ssh -F /home/user/.ssh/config prod-db']) {
 		const approval = makeApproval()
@@ -490,6 +538,31 @@ test('误报语料（standard 档）全部放行', async () => {
 		assert.equal(counter.called, 1, `should pass: ${text}`)
 		assert.equal(approval.calls.length, 0, `should not ask: ${text}`)
 	}
+})
+
+test('disabledDetectors 只关闭指定厂商的 token 检测', async () => {
+	const ghToken = ['ghp_', 'kB8nE9XAQGwcjnDJwIlbKj9WzpVJpI3lTa43'].join('')
+	const disabled = makeApproval('rejected')
+	const disabledCtx = makeCtx({ approval: disabled, agents: agentsFor() })
+	apply(disabledCtx, { disabledDetectors: ['github-token'] })
+	await collect(streamOf(disabledCtx, optionsOf([userMessage(ghToken)])).iterable)
+	assert.equal(disabled.calls.length, 0)
+
+	const enabled = makeApproval('rejected')
+	const enabledCtx = makeCtx({ approval: enabled, agents: agentsFor() })
+	apply(enabledCtx, {})
+	const error = await rejectionOf(streamOf(enabledCtx, optionsOf([userMessage(ghToken)])).iterable)
+	assert.equal(error.code, 'CONTENT_GUARD_BLOCKED')
+	assert.match(error.message, /GitHub token/)
+})
+
+test('拒绝文案带具体 detector（API token 区分厂商）', async () => {
+	const token = ['ghp_', 'kB8nE9XAQGwcjnDJwIlbKj9WzpVJpI3lTa43'].join('')
+	const ctx = makeCtx({ approval: makeApproval('rejected'), agents: agentsFor() })
+	apply(ctx, { mode: 'block' })
+	const error = await rejectionOf(streamOf(ctx, optionsOf([userMessage(token)])).iterable)
+	assert.equal(error.code, 'CONTENT_GUARD_BLOCKED')
+	assert.match(error.message, /API token · GitHub token/)
 })
 
 test('standard 档：medium 规则仍会弹窗（secret-assignment）', async () => {

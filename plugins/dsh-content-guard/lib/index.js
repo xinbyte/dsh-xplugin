@@ -62,6 +62,7 @@ export const Config = z.object({
 	scanFileContents: z.boolean().default(DEFAULT_SETTINGS.scanFileContents),
 	maxFileScanBytes: z.natural().default(DEFAULT_SETTINGS.maxFileScanBytes),
 	skipAuxiliaryCalls: z.boolean().default(DEFAULT_SETTINGS.skipAuxiliaryCalls),
+	disabledDetectors: z.array(z.string()).default([]),
 	blockedStrings: z.array(z.string()).default([]),
 	blockedPatterns: z.array(z.string()).default([]),
 	allowedPatterns: z.array(z.string()).default([]),
@@ -322,13 +323,11 @@ function dedupeFindings(findings) {
 	const seen = new Set()
 	const next = []
 	for (const finding of findings) {
-		const key = [
-			finding.ruleId,
-			finding.where?.kind ?? '',
-			String(finding.where?.messageId ?? ''),
-			String(finding.where?.blockIndex ?? ''),
-			finding.fileName ?? '',
-		].join('\u0000')
+		const valueKey =
+			typeof finding.valueHash === 'string' && finding.valueHash.length > 0
+				? finding.valueHash
+				: `${String(finding.where?.messageId ?? '')}:${String(finding.where?.blockIndex ?? '')}`
+		const key = [finding.ruleId, finding.detector ?? '', valueKey, finding.fileName ?? ''].join('\u0000')
 		if (seen.has(key)) continue
 		seen.add(key)
 		next.push(finding)
@@ -373,7 +372,11 @@ function buildPrompt(settings, findings) {
 
 function ruleDisplay(finding, lang) {
 	const meta = RULE_META[finding?.ruleId]
-	const label = meta?.label?.[lang] ?? (typeof finding?.ruleId === 'string' ? finding.ruleId : 'rule')
+	const base = meta?.label?.[lang] ?? (typeof finding?.ruleId === 'string' ? finding.ruleId : 'rule')
+	const detectorLabel =
+		finding?.detectorLabel && typeof finding.detectorLabel === 'object' ? finding.detectorLabel[lang] : ''
+	const label =
+		typeof detectorLabel === 'string' && detectorLabel.length > 0 ? `${base} · ${detectorLabel}` : base
 	const confidence =
 		CONFIDENCE_LABELS[finding?.confidence ?? meta?.confidence ?? 'medium']?.[lang] ?? ''
 	return confidence === '' ? label : label + (lang === 'zh' ? `（${confidence}）` : ` (${confidence})`)

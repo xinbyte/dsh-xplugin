@@ -33,10 +33,10 @@ const GUARD_STUB_ENTRY = join(FIXTURES, 'guard-stub', 'index.js')
 const ANSWERER_ENTRY = join(FIXTURES, 'fake-answerer', 'index.js')
 
 const SYNTHETIC_PEM_BODY_CHUNKS = [
-	'MIIEowIBAAKCAQEAe2eSyntheticFixtureNotARealKey0123456789ABCDEFAA',
-	'ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789012345AB',
-	'AbCdEfGhIjKlMnOpQrStUvWxYzE2ESYNTHETICKEYBODY0123456789abcdefQrS',
-	'ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJjIiHhGgFfEeDdCcBbAa9876543210+/',
+	'8CJC3c4h9riZ372K6DP8MCtk5R7lV2r5rHdTHEbb82H/u/y8s0U9+xjiweIDx3QS',
+	'2xz9/Ie2lU32paXmhvMSIqylx/f4YPvfsye/XaY1Bico90wfp/19+WyQqgnu/8GT',
+	'm6LIIRoG2O5c10rThqoF4KenZIEiUcVsHWvRyN3fs4x9yfBMsBbLw5EdhUXuSHzj',
+	'zNYzEn2DCLRJqDRZYc4+jqpUgfCG4tic/XGtMfAVmjwCTrB1MSNkdwHC525poeAE',
 ]
 const SYNTHETIC_PEM_BODY = SYNTHETIC_PEM_BODY_CHUNKS.join('')
 const SYNTHETIC_PEM = ['-----BEGIN RSA PRIVATE KEY-----', ...SYNTHETIC_PEM_BODY_CHUNKS, '-----END RSA PRIVATE KEY-----'].join('\n')
@@ -82,6 +82,31 @@ const FALSE_POSITIVE_CORPUS = [
 		id: 'F6-grep-id-rsa',
 		title: 'F6: `cat README.md | grep id_rsa` does not read a private key',
 		prompt: 'cat README.md | grep id_rsa',
+	},
+	{
+		id: 'F7-object-key-identifier',
+		title: 'F7: a camelCase identifier after a secret-like object key is not a credential',
+		prompt: "const matchers = {\n  'uri-embedded-credentials': matchUriEmbeddedCredentials,\n  secret: getSecretValue,\n};",
+	},
+	{
+		id: 'F8-env-dump',
+		title: 'F8: an env dump line such as PWD=/data/... is a path, not a secret',
+		prompt: 'PWD=/data/dsh/home/dsh-set-workstation\nHOME=/data/dsh/home\nSHELL=/bin/bash',
+	},
+	{
+		id: 'F9-doc-url-placeholder',
+		title: 'F9: documentation URL placeholder `https://user:password@host` is not a secret',
+		prompt: 'Debug a remote: the URL form is https://user:password@host/repo — replace the password part.',
+	},
+	{
+		id: 'F10-prose-password',
+		title: 'F10: prose that mentions a password value as an example phrase',
+		prompt: 'A common example assignment is password = "the quick brown fox" used in tutorials.',
+	},
+	{
+		id: 'F11-test-fixture-token',
+		title: 'F11: an obviously sequential fixture token is not a real credential',
+		prompt: 'Fixture value: AKIAABCDEFGHIJKLMNOP is clearly sequential and must not prompt.',
 	},
 ]
 
