@@ -305,7 +305,44 @@ test('用户拒绝：抛 CONTENT_GUARD_BLOCKED，下游未被调用', async () =
 	assert.equal(counter.called, 0)
 })
 
-test('超时自动拒绝：抛 CONTENT_GUARD_TIMEOUT', async () => {
+test('默认 timeoutMs=0：不创建超时定时器，一直等待人工确认', async () => {
+	const realSetTimeout = globalThis.setTimeout
+	let timerCalls = 0
+	globalThis.setTimeout = (...args) => {
+		timerCalls += 1
+		return realSetTimeout(...args)
+	}
+	try {
+		// 人工 30ms 后才点“允许一次”：默认无超时，应继续等待并放行。
+		const approval = makeApproval(
+			() => new Promise((resolve) => realSetTimeout(() => resolve('allowed-once'), 30)),
+		)
+		const ctx = makeCtx({ approval, agents: agentsFor() })
+		apply(ctx, {})
+		const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)]))
+		await collect(iterable)
+		assert.equal(counter.called, 1)
+		assert.equal(approval.calls.length, 1)
+		assert.equal(timerCalls, 0, 'no approval timeout timer is scheduled by default')
+	} finally {
+		globalThis.setTimeout = realSetTimeout
+	}
+})
+
+test('默认不超时：弹窗文案提示一直等待，不出现“自动拒绝”', async () => {
+	const approval = makeApproval('rejected')
+	const ctx = makeCtx({ approval, agents: agentsFor() })
+	apply(ctx, {})
+	await rejectionOf(streamOf(ctx, optionsOf([userMessage(TOKEN)])).iterable)
+	const prompt = approval.calls[0]
+	assert.match(prompt.reason, /一直等待/)
+	assert.match(prompt.reason, /不会自动拒绝/)
+	assert.equal(prompt.reason.includes('秒内不响应将自动拒绝'), false)
+	assert.match(prompt.displayReason.zh, /一直等待/)
+	assert.equal(prompt.displayReason.zh.includes('秒内不响应将自动拒绝'), false)
+})
+
+test('旧版显式 timeoutMs：超时自动拒绝（默认不启用）', async () => {
 	const approval = makeApproval(
 		(req) =>
 			new Promise((resolve) => {
@@ -316,12 +353,13 @@ test('超时自动拒绝：抛 CONTENT_GUARD_TIMEOUT', async () => {
 	globalThis.setTimeout = (callback) => realSetTimeout(callback, 0)
 	try {
 		const ctx = makeCtx({ approval, agents: agentsFor() })
-		apply(ctx, {})
+		apply(ctx, { timeoutMs: 5000 })
 		const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)]))
 		const error = await rejectionOf(iterable)
 		assert.equal(error.code, 'CONTENT_GUARD_TIMEOUT')
 		assert.match(error.message, /自动拒绝/)
 		assert.equal(counter.called, 0)
+		assert.match(approval.calls[0].reason, /自动拒绝/)
 	} finally {
 		globalThis.setTimeout = realSetTimeout
 	}
@@ -665,7 +703,11 @@ test('failClosedOnError: false 时内部异常放行', async () => {
 })
 
 test('配置校验：非法 timeoutMs / 未知键 / 非法正则 / 非法角色都会在激活时抛错', () => {
+	assert.equal(normalizeSettings({}).timeoutMs, 0)
+	assert.equal(normalizeSettings({ timeoutMs: 0 }).timeoutMs, 0)
+	assert.equal(normalizeSettings({ timeoutMs: 5000 }).timeoutMs, 5000)
 	assert.throws(() => normalizeSettings({ timeoutMs: 10 }), /timeoutMs/)
+	assert.throws(() => normalizeSettings({ timeoutMs: -1 }), /timeoutMs/)
 	assert.throws(() => normalizeSettings({ bogus: true }), /unknown config key/)
 	assert.throws(() => normalizeSettings({ scanRoles: ['system'] }), /scanRoles/)
 	const ctx = makeCtx({ approval: makeApproval(), agents: agentsFor() })

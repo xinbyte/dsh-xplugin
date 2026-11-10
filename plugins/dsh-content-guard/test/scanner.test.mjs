@@ -203,7 +203,7 @@ test('compilePlan() 默认（standard）规则集合与 settings 默认值', () 
   const { settings } = plan;
   assert.equal(settings.enabled, true);
   assert.equal(settings.mode, 'ask');
-  assert.equal(settings.timeoutMs, 300000);
+  assert.equal(settings.timeoutMs, 0);
   assert.equal(settings.remember, 'session');
   assert.equal(settings.sensitivity, 'standard');
   assert.deepEqual(settings.ruleOverrides, {});
@@ -348,6 +348,8 @@ test('compilePlan 归一化新配置项：范围夹取 / 非法值回退', () =>
   assert.equal(low.settings.maxHighlightChars, 40);
   assert.equal(low.settings.maxPromptFindings, 20);
   assert.equal(low.settings.timeoutMs, 5000);
+  assert.equal(compilePlan({ timeoutMs: 0 }).settings.timeoutMs, 0);
+  assert.equal(compilePlan({ timeoutMs: -5 }).settings.timeoutMs, 0);
 
   const high = compilePlan({ excerptChars: 5000, maxHighlightChars: 9000, maxPromptFindings: 0, timeoutMs: 10 ** 9, showMatchedContent: 'nope' });
   assert.equal(high.settings.excerptChars, 1000);

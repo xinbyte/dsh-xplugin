@@ -218,18 +218,24 @@ export async function inspectRequest(ctx, state, options) {
 
 	let timedOut = false
 	let abortedExternally = false
-	const controller = new AbortController()
-	const timer = setTimeout(() => {
-		timedOut = true
-		controller.abort(new Error('content-guard approval timeout'))
-	}, settings.timeoutMs)
-	timer.unref?.()
+	// 手动授权默认不设超时：timeoutMs 为 0 时一直等待人工在弹窗中确认。
+	// 只有显式配置 timeoutMs > 0（旧版行为）才创建超时定时器。
+	let controller
+	let timer
+	if (settings.timeoutMs > 0) {
+		controller = new AbortController()
+		timer = setTimeout(() => {
+			timedOut = true
+			controller.abort(new Error('content-guard approval timeout'))
+		}, settings.timeoutMs)
+		timer.unref?.()
+	}
 
 	const externalSignal = options?.signal
-	const signal = combineSignals(controller.signal, externalSignal)
+	const signal = controller === undefined ? externalSignal : combineSignals(controller.signal, externalSignal)
 	const onExternalAbort = () => {
 		abortedExternally = true
-		controller.abort(externalSignal?.reason)
+		controller?.abort(externalSignal?.reason)
 	}
 	if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true })
 
@@ -350,16 +356,31 @@ function buildPrompt(settings, findings) {
 		maxHighlightChars: settings.maxHighlightChars,
 		excerptChars: settings.excerptChars,
 	})
-	const seconds = Math.round(settings.timeoutMs / 1000)
+	// 默认 timeoutMs = 0：不自动拒绝，一直等待人工确认；仅显式配置 >0 时才提示超时。
+	const seconds = settings.timeoutMs > 0 ? Math.round(settings.timeoutMs / 1000) : 0
+	const waitingNote = {
+		zh: '将一直等待你手动确认（不会自动拒绝）。',
+		en: 'the request waits for your manual decision (no automatic rejection).',
+	}
 	const suffix = showMatched
-		? {
-				zh: `\n命中原文仅显示在本次弹窗中，审计日志只记录脱敏摘要；${seconds} 秒内不响应将自动拒绝。`,
-				en: `\nMatched content is shown only in this dialog (the audit log stays redacted); auto-rejected after ${seconds}s without a response.`,
-			}
-		: {
-				zh: `\n命中内容已脱敏；${seconds} 秒内不响应将自动拒绝。`,
-				en: `\nMatched content is redacted; auto-rejected after ${seconds}s without a response.`,
-			}
+		? seconds > 0
+			? {
+					zh: `\n命中原文仅显示在本次弹窗中，审计日志只记录脱敏摘要；${seconds} 秒内不响应将自动拒绝。`,
+					en: `\nMatched content is shown only in this dialog (the audit log stays redacted); auto-rejected after ${seconds}s without a response.`,
+				}
+			: {
+					zh: `\n命中原文仅显示在本次弹窗中，审计日志只记录脱敏摘要；${waitingNote.zh}`,
+					en: `\nMatched content is shown only in this dialog (the audit log stays redacted); ${waitingNote.en}`,
+				}
+		: seconds > 0
+			? {
+					zh: `\n命中内容已脱敏；${seconds} 秒内不响应将自动拒绝。`,
+					en: `\nMatched content is redacted; auto-rejected after ${seconds}s without a response.`,
+				}
+			: {
+					zh: `\n命中内容已脱敏；${waitingNote.zh}`,
+					en: `\nMatched content is redacted; ${waitingNote.en}`,
+				}
 	return {
 		reason: `${base.reason}${suffix[locale] ?? suffix.zh}`,
 		displayReason: {

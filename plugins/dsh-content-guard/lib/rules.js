@@ -550,7 +550,9 @@ export const DEFAULT_SETTINGS = {
   enabled: true,
   mode: 'ask',
 
-  timeoutMs: 300000,
+  // 0 = 不超时：命中后一直等待人工在弹窗中确认（默认）。
+  // >0 = 旧版行为：超时未响应自动拒绝（5000–600000 毫秒，谨慎启用）。
+  timeoutMs: 0,
   remember: 'session',
   sensitivity: 'standard',
   ruleOverrides: {},

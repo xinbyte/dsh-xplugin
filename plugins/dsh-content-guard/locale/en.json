@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Content Guard",
-    "description": "Reviews private key material and credentials before requests reach the model; asks for approval on a match."
+    "description": "Reviews private key material and credentials before requests reach the model; asks for approval on a match and waits for the human decision (no automatic timeout by default)."
   }
 }
