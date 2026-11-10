@@ -47,19 +47,17 @@ cat > "$PATCHE/block.yml" <<EOF
 - id: content-guard
   config:
     mode: block
-    timeoutMs: 5000
 EOF
 cat > "$PATCHE/ask-allow.yml" <<EOF
 - id: content-guard
   config:
     mode: ask
-    timeoutMs: 5000
 - insert:
     - id: e2e-fake-answerer
       name: '$FIX/fake-answerer/index.js'
 EOF
 
-SENSITIVE='E2E tarball acceptance, not a real key: -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEAAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/MIIEowIBAAKCAQEAe2eTarballSyntheticBody0123456789+/ -----END RSA PRIVATE KEY-----'
+SENSITIVE='E2E tarball acceptance, not a real key: -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEAAbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ -----END RSA PRIVATE KEY-----'
 BENIGN='E2E tarball acceptance: reply with exactly FAKE_OK.'
 FALSE_POSITIVE='E2E false-positive corpus: password: process.env.DB_PASSWORD ; cat ~/.ssh/config ; AKIAIOSFODNN7EXAMPLE ; cat README.md | grep id_rsa ; docs say -----BEGIN RSA PRIVATE KEY----- (body omitted)'
 

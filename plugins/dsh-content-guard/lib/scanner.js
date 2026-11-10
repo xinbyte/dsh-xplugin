@@ -132,6 +132,14 @@ function clampInt(value, min, max, fallback) {
   return int;
 }
 
+/** timeoutMs 归一化：0 = 不超时（一直等待人工确认）；正数限定在 5000–600000。 */
+function normalizeTimeout(value, fallback) {
+  if (!Number.isFinite(value)) return fallback;
+  const int = Math.floor(value);
+  if (int <= 0) return 0;
+  return Math.min(600000, Math.max(5000, int));
+}
+
 function execAll(regex, text) {
   const results = [];
   regex.lastIndex = 0;
@@ -814,7 +822,12 @@ function validateSettings(cfg) {
   enumOf('showMatchedContent', ['popup', 'both', 'none'], 'showMatchedContent must be "popup", "both" or "none"');
   enumOf('locale', ['zh', 'en'], 'locale must be "zh" or "en"');
 
-  intInRange('timeoutMs', 5000, 600000);
+  // timeoutMs: 0 = 不超时（一直等待人工确认）；>0 = 旧版超时自动拒绝（5000–600000）。
+  if (cfg.timeoutMs !== undefined && cfg.timeoutMs !== null) {
+    if (!Number.isInteger(cfg.timeoutMs) || (cfg.timeoutMs !== 0 && (cfg.timeoutMs < 5000 || cfg.timeoutMs > 600000))) {
+      throw new Error('content-guard: timeoutMs must be 0 (wait for manual approval) or an integer between 5000 and 600000');
+    }
+  }
   intInRange('excerptChars', EXCERPT_LIMITS.excerptChars.min, EXCERPT_LIMITS.excerptChars.max);
   intInRange('maxHighlightChars', EXCERPT_LIMITS.maxHighlightChars.min, EXCERPT_LIMITS.maxHighlightChars.max);
   intInRange('maxPromptFindings', EXCERPT_LIMITS.maxPromptFindings.min, EXCERPT_LIMITS.maxPromptFindings.max);
@@ -886,7 +899,7 @@ export function normalizeSettings(config, options = {}) {
       ? Math.floor(cfg.maxFileScanBytes)
       : defaults.maxFileScanBytes;
 
-  const timeoutMs = clampInt(cfg.timeoutMs, 5000, 600000, defaults.timeoutMs);
+  const timeoutMs = normalizeTimeout(cfg.timeoutMs, defaults.timeoutMs);
 
   return {
     enabled: boolSetting(cfg, 'enabled'),

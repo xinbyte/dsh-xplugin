@@ -673,7 +673,8 @@ function yamlValue(value) {
 }
 
 function scenarioConfigLines(scenario, indent) {
-	const lines = [`${indent}mode: ${scenario.mode}`, `${indent}timeoutMs: 5000`]
+	// 不注入 timeoutMs：默认 0 = 一直等待人工确认；需要旧版超时的场景自行在 config 里显式给值。
+	const lines = [`${indent}mode: ${scenario.mode}`]
 	for (const [key, value] of Object.entries(scenario.config ?? {})) lines.push(`${indent}${key}: ${yamlValue(value)}`)
 	return lines
 }
