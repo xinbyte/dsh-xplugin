@@ -20,7 +20,7 @@ const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
 const DEFAULT_COMMANDS = ['ssh', 'scp']
 
-const FORCE_CONFIG_PATH_PATTERN = /^(|\/[^\s~$`]*)$/
+const FORCE_CONFIG_PATH_PATTERN = /^(|\/[^\s~$`{}]*)$/
 
 const CONFIG_KEYS = ['rulesPath', 'sshConfigPath', 'forceConfigPath', 'allowedCommands']
 
@@ -94,7 +94,7 @@ function normalizeForceConfigPath(value) {
 		throw new Error('ssh-key-guard: forceConfigPath 必须是绝对路径（不允许 `~` 展开、相对路径、变量或拼接）')
 	}
 	if (!FORCE_CONFIG_PATH_PATTERN.test(trimmed)) {
-		throw new Error('ssh-key-guard: forceConfigPath 不能包含 `~`、`$`、反引号或空白字符')
+		throw new Error('ssh-key-guard: forceConfigPath 不能包含 `~`、`$`、反引号、花括号或空白字符')
 	}
 	return trimmed
 }
@@ -147,25 +147,30 @@ function renderRules(settings) {
 		'{{COMMANDS}}': formatCommands(live.commands),
 		'{{COMMAND_EXAMPLES}}': commandExamples(live.commands),
 		'{{FORCE_CONFIG_NOTE}}': forceConfigNote(live.forceConfigPath, live.commands),
+		'{{SSH_AGENT_NOTE}}': sshAgentNote(live.forceConfigPath),
 		'{{SSH_CONFIG_PATH}}': `\`${settings.sshConfigPath}\``,
 		'{{ALIASES}}': aliasTable(settings.sshConfigPath, live.commands),
 	}
 
 	let text = template
 	for (const [placeholder, value] of Object.entries(replacements)) {
-		text = text.split(placeholder).join(value)
+		text = text.replaceAll(placeholder, () => value)
 	}
 	return text
 }
 
 function fallbackRules(settings, live) {
 	const flagNote = live.forceConfigPath === '' ? '（`-F` 一律禁止）' : `（\`-F\` 只允许 \`${live.forceConfigPath}\`）`
+	const agentNote =
+		live.forceConfigPath === ''
+			? ''
+			: '\n- 认证走 ssh-agent 的 socket（`SSH_AUTH_SOCK`）；不要读取、复制、粘贴或导出任何私钥。'
 	return `# 安全规则缺失（fail-safe）
 
 SSH 密钥安全规则文件当前不可读（\`${settings.rulesPath}\`）。在规则恢复前：
 
 - 禁止读取 \`~/.ssh\` 下的任何文件，禁止把密钥内容写入任何位置；
-- 除 ${formatCommands(live.commands)} 访问「授权主机」表中的别名外，禁止任何远程访问${flagNote}；无法确认别名时停止；
+- 除 ${formatCommands(live.commands)} 访问「授权主机」表中的别名外，禁止任何远程访问${flagNote}；无法确认别名时停止；${agentNote}
 - 停止并向用户报告「SSH 安全规则文件缺失」。
 `
 }
@@ -204,6 +209,26 @@ function forceConfigNote(forceConfigPath, commands) {
 	return [
 		`\`-F\` 参数**只允许**这一个固定字面量：\`${forceConfigPath}\`，且只能出现在别名之前（可与上面任一命令组合）。`,
 		'禁止写成其它路径、`~` 展开、相对路径、变量/拼接/命令替换。',
+		`本会话的**每次**远程访问都必须带上 \`-F ${forceConfigPath}\`，不要省略、也不要换成其它配置文件：`,
+		...commands.map((command) => `- ${forceConfigExample(command, forceConfigPath)}`),
+	].join('\n')
+}
+
+function forceConfigExample(command, forceConfigPath) {
+	if (command === 'ssh') return `\`ssh -F ${forceConfigPath} <别名> <远程命令>\``
+	if (command === 'scp') return `\`scp -F ${forceConfigPath} <本地路径> <别名>:<远程路径>\`（或反向）`
+	if (command === 'sftp') return `\`sftp -F ${forceConfigPath} <别名>\``
+	return `\`${command} -F ${forceConfigPath} ...\``
+}
+
+function sshAgentNote(forceConfigPath) {
+	if (forceConfigPath === '') return ''
+	return [
+		'远程认证可使用 ssh-agent 的 socket（环境变量 `SSH_AUTH_SOCK`，若宿主环境提供了它）：',
+		'`-F` 只指定 SSH 配置文件，不改变认证方式；不要读取、复制、粘贴、导出任何私钥或证书内容，',
+		'也不要用 `-i` / `-o IdentityFile=` 代替。',
+		'可用 `test -n "$SSH_AUTH_SOCK"` 确认 socket 是否存在；认证失败时停止，',
+		'并请用户在其自己的终端处理（例如 `ssh-add`），不要在 agent 内执行 `ssh-add`、`ssh-keygen` 或读取密钥文件。',
 	].join('\n')
 }
 

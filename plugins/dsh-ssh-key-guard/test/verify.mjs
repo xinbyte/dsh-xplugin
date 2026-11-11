@@ -97,6 +97,9 @@ for (const needle of [
 assertReplaced(defaultText, '默认规则文本')
 assert.ok(!defaultText.includes('sftp'), '默认配置不应出现 sftp')
 assert.ok(!defaultText.includes('-F /'), '默认配置不应给出任何固定的 -F 路径')
+assert.ok(!defaultText.includes('SSH_AUTH_SOCK'), '未配置 -F 时不应注入 ssh-agent 提醒')
+assert.ok(!defaultText.includes('ssh-agent'), '未配置 -F 时不应提到 ssh-agent')
+assert.ok(!defaultText.includes('ssh -F'), '未配置 -F 时不应给出带 -F 的命令示例')
 assert.ok(defaultText.includes(`授权主机（来自 \`${sshConfig}\``), '授权主机标题应显示实际 ssh 配置路径')
 assert.ok(!defaultText.includes('srv-*') && !defaultText.includes('wild'), '通配符 Host 不应进入授权表')
 
@@ -128,6 +131,13 @@ for (const needle of [
 	'`sftp <别名>`',
 	'`-F` 参数**只允许**这一个固定字面量：`/home/user/.ssh/config`',
 	'禁止写成其它路径、`~` 展开、相对路径、变量/拼接/命令替换',
+	'本会话的**每次**远程访问都必须带上 `-F /home/user/.ssh/config`',
+	'`ssh -F /home/user/.ssh/config <别名> <远程命令>`',
+	'`scp -F /home/user/.ssh/config <本地路径> <别名>:<远程路径>`',
+	'`sftp -F /home/user/.ssh/config <别名>`',
+	'SSH_AUTH_SOCK',
+	'ssh-agent 的 socket',
+	'不要在 agent 内执行 `ssh-add`',
 	'| `srv-b2` | ssh / scp / sftp |',
 ]) {
 	assert.ok(customText.includes(needle), `自定义配置文本缺少：${needle}`)
@@ -145,6 +155,8 @@ const liveText = liveRun.render()
 assert.ok(liveText.includes('R2 只允许通过 `ssh` / `scp` / `sftp` 使用密钥'), 'volatile 更新后命令集应实时生效')
 assert.ok(liveText.includes('| `srv-a` | ssh / scp / sftp |'), 'volatile 更新后授权表应实时生效')
 assert.ok(liveText.includes('`-F` 参数**只允许**这一个固定字面量：`/opt/fixed/ssh_config`'), 'volatile 更新后 -F 应实时生效')
+assert.ok(liveText.includes('`ssh -F /opt/fixed/ssh_config <别名> <远程命令>`'), 'volatile 设置 -F 后应立即给出带 -F 的命令示例')
+assert.ok(liveText.includes('SSH_AUTH_SOCK'), 'volatile 设置 -F 后应立即注入 ssh-agent socket 提醒')
 
 commandsRef.set(['ssh'])
 flagRef.set('')
@@ -152,6 +164,7 @@ const shrunkText = liveRun.render()
 assert.ok(shrunkText.includes('R2 只允许通过 `ssh` 使用密钥'), 'volatile 再次更新应实时生效')
 assert.ok(!shrunkText.includes('scp'), '收窄后的命令集不应再出现 scp')
 assert.ok(shrunkText.includes('`-F`（以及其它指定配置文件/身份文件的参数）一律禁止'), '清空 -F 后应恢复禁止')
+assert.ok(!shrunkText.includes('SSH_AUTH_SOCK'), '清空 -F 后不应再注入 ssh-agent 提醒')
 
 assert.deepEqual(readLiveSettings({ allowedCommands: commandsRef, forceConfigPath: flagRef }), {
 	commands: ['ssh'],
@@ -169,6 +182,7 @@ const invalidConfigs = [
 	[{ forceConfigPath: '/tmp/a~b/config' }, '不能包含'],
 	[{ forceConfigPath: '/tmp/a b/config' }, '不能包含'],
 	[{ forceConfigPath: '/tmp/$HOME/config' }, '不能包含'],
+	[{ forceConfigPath: '/tmp/{placeholder}/config' }, '不能包含'],
 	[{ forceConfigPath: 42 }, 'forceConfigPath 必须是字符串'],
 	[{ rulesPath: 42 }, 'rulesPath 必须是字符串'],
 ]
@@ -200,6 +214,16 @@ assert.ok(fallbackText.includes('禁止读取'), 'fail-safe 文本必须保持�
 assert.ok(fallbackText.includes('`ssh` / `scp`'), 'fail-safe 文本应沿用配置的命令集合')
 assert.ok(fallbackText.includes('`-F` 一律禁止'), '默认配置下 fail-safe 文本应禁止 -F')
 assertReplaced(fallbackText, 'fail-safe 文本')
+
+const fallbackFlagRun = capture({
+	rulesPath: join(dir, 'missing-rules.md'),
+	sshConfigPath: sshConfig,
+	forceConfigPath: '/opt/fallback/ssh_config',
+})
+const fallbackFlagText = fallbackFlagRun.render()
+assert.ok(fallbackFlagText.includes('`-F` 只允许 `/opt/fallback/ssh_config`'), 'fail-safe 文本应沿用配置的 -F 路径')
+assert.ok(fallbackFlagText.includes('SSH_AUTH_SOCK'), 'fail-safe 文本在配置 -F 后也应提醒 ssh-agent socket')
+assert.ok(!fallbackFlagText.includes('{{'), 'fail-safe 文本不应残留 {{占位符}}')
 
 const fakeReact = {
 	createElement(type, props, ...children) {
@@ -329,6 +353,7 @@ assert.equal(test.isValidFlagPath('/home/user/.ssh/config'), true, '绝对路径
 assert.equal(test.isValidFlagPath('relative/config'), false, '相对路径非法')
 assert.equal(test.isValidFlagPath('/tmp/a b'), false, '含空白非法')
 assert.equal(test.isValidFlagPath('~/config'), false, '含 ~ 非法')
+assert.equal(test.isValidFlagPath('/tmp/{a}'), false, '含花括号非法（防止占位符二次替换）')
 
 const allowedSpec = test.FIELD_SPECS.find((spec) => spec.field === 'allowedCommands')
 const flagSpec = test.FIELD_SPECS.find((spec) => spec.field === 'forceConfigPath')
@@ -338,6 +363,7 @@ assert.equal(allowedSpec.parse('rsync'), undefined, '未知命令应判为非法
 assert.deepEqual(flagSpec.parse(''), { kind: 'clear' }, '空 -F 路径应生成 unset（恢复默认）')
 assert.deepEqual(flagSpec.parse('/opt/ssh/config'), { kind: 'set', value: '/opt/ssh/config' }, '-F 绝对路径应生成 set')
 assert.equal(flagSpec.parse('relative/config'), undefined, '相对 -F 路径应判为非法')
+assert.equal(flagSpec.parse('/tmp/{a}/config'), undefined, '含花括号的 -F 路径应判为非法')
 
 const flatten = (node, output = []) => {
 	if (node === null || node === undefined || typeof node !== 'object') return output
@@ -393,7 +419,7 @@ assert.deepEqual(resets, ['forceConfigPath'], '可恢复 -F 路径默认值')
 
 const aliases = discoverAliases(sshConfig)
 console.log(
-	'PASS  sections=%d  aliasDiscovered=%d(%s)  commands=default:ssh,scp  flag=default:off+custom:on  volatile:live  client:detail-page-config  fallback=ok',
+	'PASS  sections=%d  aliasDiscovered=%d(%s)  commands=default:ssh,scp  flag=default:off+custom:on+agent-socket  volatile:live  client:detail-page-config  fallback=ok',
 	defaultRun.sections.length,
 	aliases.length,
 	aliases.join(','),

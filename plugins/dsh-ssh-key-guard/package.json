@@ -1,6 +1,6 @@
 {
   "name": "dsh-ssh-key-guard",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "向系统提示词注入 SSH 密钥安全规则。",
   "type": "module",
   "main": "lib/index.js",
