@@ -13,6 +13,17 @@
 
 `allowedCommands` 与 `forceConfigPath` 可在插件详情页直接修改并实时生效。
 
+### 配置 `-F` 后注入的提醒
+
+当 `forceConfigPath` 非空（即在插件详情页手动配置了 `-F` 路径）时，注入的规则除保留原有的
+`-F` 白名单限制外，还会：
+
+- 给出本次允许的每个命令带 `-F <路径>` 的完整写法，并要求**每次**远程访问都带上该固定路径；
+- 提醒认证可使用 ssh-agent 的 socket（`SSH_AUTH_SOCK`，若宿主环境提供），`-F` 只指定 SSH 配置、不改变认证方式；
+- 明确禁止读取/复制/导出私钥，也禁止用 `-i`、`-o IdentityFile=` 代替；认证失败时停止并请用户在外执行 `ssh-add`。
+
+`forceConfigPath` 留空（默认）时不注入 ssh-agent 提醒，`-F` 一律禁止。
+
 ## 安装
 
 从 Gitea Packages 安装，见根 README 的「安装」。

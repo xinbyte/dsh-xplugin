@@ -48,6 +48,8 @@
 
 {{FORCE_CONFIG_NOTE}}
 
+{{SSH_AGENT_NOTE}}
+
 禁止：裸 IP、`user@host` 形式、`-i`、`-o ProxyCommand=`、`-o IdentityFile=`、
 `-o UserKnownHostsFile=`、`-D` / `-L` / `-R` / `-W` / `-J` 端口转发、`ssh -N`。
 

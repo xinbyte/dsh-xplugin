@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
 
 		const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
-		const FLAG_PATH_PATTERN = /^(?:\/[^\s~$`]*)$/
+		const FLAG_PATH_PATTERN = /^(?:\/[^\s~$`{}]*)$/
 
 		const zh = {
 			title: 'SSH 密钥安全规则',
@@ -25,9 +25,9 @@ window.__ModuleLoader__.load({
 			commandsLabel: '允许的远程访问命令',
 			commandsHint: '至少保留一项；默认仅 ssh、scp。',
 			flagLabel: '允许的 -F 固定路径',
-			flagHint: '留空 = 禁止 -F；非空必须是绝对路径，例如 /data/dsh/home/.ssh/config。',
+			flagHint: '留空 = 禁止 -F；非空必须是绝对路径，例如 /data/dsh/home/.ssh/config。配置后注入的规则会提醒 Agent 每次远程访问都带该 -F 路径，并说明认证可使用 ssh-agent 的 socket（SSH_AUTH_SOCK）。',
 			flagPlaceholder: '留空 = 禁止 -F',
-			invalidFlag: '必须是绝对路径，且不能包含 ~、$、反引号或空白字符',
+			invalidFlag: '必须是绝对路径，且不能包含 ~、$、反引号、花括号或空白字符',
 			overridden: '已覆盖',
 			reset: '恢复默认',
 			unavailable: '当前无法编辑配置（插件未启用，或宿主未提供设置服务）',
@@ -46,9 +46,9 @@ window.__ModuleLoader__.load({
 			commandsLabel: 'Allowed remote-access commands',
 			commandsHint: 'Keep at least one; the default is ssh and scp only.',
 			flagLabel: 'Allowed -F config path',
-			flagHint: 'Empty disables -F. A non-empty value must be an absolute path, e.g. /data/dsh/home/.ssh/config.',
+			flagHint: 'Empty disables -F. A non-empty value must be an absolute path, e.g. /data/dsh/home/.ssh/config. When set, the injected rules remind the Agent to pass that -F path on every remote access and that authentication can use the ssh-agent socket (SSH_AUTH_SOCK).',
 			flagPlaceholder: 'Empty = -F disabled',
-			invalidFlag: 'Must be an absolute path without ~, $, backticks, or whitespace',
+			invalidFlag: 'Must be an absolute path without ~, $, backticks, curly braces, or whitespace',
 			overridden: 'Overridden',
 			reset: 'Reset',
 			unavailable: 'Configuration is not editable (plugin disabled or no settings service on the Host)',

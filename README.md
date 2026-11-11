@@ -5,7 +5,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 | 插件 | 版本 | 功能 |
 |---|---|---|
 | dsh-content-guard | 0.5.0 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
-| dsh-ssh-key-guard | 0.3.3 | 向系统提示词注入 SSH 密钥安全规则 |
+| dsh-ssh-key-guard | 0.4.0 | 向系统提示词注入 SSH 密钥安全规则（配置 -F 后提醒使用该路径与 ssh-agent socket） |
 | dsh-terminal-appearance | 0.1.2 | 右侧终端 Nerd Font 图标与配色方案 |
 
 ## 安装
@@ -16,7 +16,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 
 ```bash
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-content-guard/0.5.0/dsh-content-guard-0.5.0.tgz
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.3.3/dsh-ssh-key-guard-0.3.3.tgz
+dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.4.0/dsh-ssh-key-guard-0.4.0.tgz
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-terminal-appearance/0.1.2/dsh-terminal-appearance-0.1.2.tgz
 ```
 
