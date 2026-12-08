@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Config, apply, discoverAliases, readLiveSettings } from '../lib/index.js'
+import { Config, apply, discoverAliases, inject, readLiveSettings } from '../lib/index.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'ssh-key-guard-'))
 const sshConfig = join(dir, 'config')
@@ -30,10 +30,17 @@ writeFileSync(
 function capture(config) {
 	const sections = []
 	const disposals = []
+	const skills = []
 	const ctx = {
 		systemPrompt: {
 			section(section) {
 				sections.push(section)
+				return () => {}
+			},
+		},
+		skills: {
+			register(skill) {
+				skills.push(skill)
 				return () => {}
 			},
 		},
@@ -47,6 +54,7 @@ function capture(config) {
 	return {
 		sections,
 		disposals,
+		skills,
 		section: sections.at(-1),
 		render: () => sections.at(-1)?.text?.(),
 	}
@@ -68,6 +76,8 @@ function assertReplaced(text, label) {
 	assert.ok(!text.includes('PRIVATE KEY\n'), `${label}：规则文本不得包含任何私钥内容`)
 }
 
+assert.deepEqual(inject, ['systemPrompt', 'skills'], '插件需要 systemPrompt 与 skills 服务（启用时注册 ssh-agent skill）')
+
 const defaultRun = capture({ sshConfigPath: sshConfig })
 assert.equal(defaultRun.sections.length, 1, '应注册且仅注册一个提示词段')
 const section = defaultRun.section
@@ -75,7 +85,33 @@ assert.equal(section.name, 'security:ssh-key-guard')
 assert.equal(section.order, 10150)
 assert.equal(section.interpolate, false)
 assert.equal(typeof section.text, 'function', '文本应为每次组装求值的 provider')
-assert.equal(defaultRun.disposals.length, 1, '应通过 ctx.effect 注册可释放的副作用')
+assert.equal(defaultRun.disposals.length, 2, '应通过 ctx.effect 注册提示词段与 ssh-agent skill 两个可释放副作用')
+
+const skill = defaultRun.skills[0]
+assert.equal(defaultRun.skills.length, 1, '启用插件应注册且仅注册一个 ssh-agent skill')
+assert.equal(skill.name, 'ssh-agent-discovery', 'skill 名应为 ssh-agent-discovery')
+assert.equal(skill.source, 'runtime', 'skill 应作为 runtime skill 注册')
+assert.equal(skill.provider, undefined, 'skill 使用注册表默认 runtime provider')
+assert.equal(typeof skill.description, 'string', 'skill 必须有 description 供模型路由')
+assert.ok(skill.description.includes('ssh-agent'), 'skill description 应提到 ssh-agent')
+assert.ok(skill.whenToUse.includes('Permission denied (publickey)'), 'skill whenToUse 应覆盖认证失败场景')
+for (const needle of [
+	'# ssh-agent socket 发现',
+	'/proc/[0-9]*',
+	"[ \"$comm\" = 'ssh-agent' ]",
+	"ssh-add -l >/dev/null 2>&1",
+	'SSH_AUTH_SOCK',
+	'同一次',
+	'每次工具调用都是新 shell',
+	'输出包含指纹等密钥派生信息，必须丢弃',
+	'不要读取 `~/.ssh`',
+	'远程访问仍受当前会话的 SSH 安全规则约束',
+]) {
+	assert.ok(skill.content.includes(needle), `ssh-agent skill 缺少：${needle}`)
+}
+assertReplaced(skill.content, 'ssh-agent skill')
+assert.ok(skill.content.includes('0 = 有可用身份'), 'skill 应解释探测退出码')
+assert.ok(!skill.content.includes('ssh-add -l -L'), 'skill 不应改用会打印公钥的参数')
 
 const defaultText = defaultRun.render()
 for (const needle of [
@@ -137,7 +173,11 @@ for (const needle of [
 	'`sftp -F /home/user/.ssh/config <别名>`',
 	'SSH_AUTH_SOCK',
 	'ssh-agent 的 socket',
-	'不要在 agent 内执行 `ssh-add`',
+	'ssh-agent-discovery',
+	'**不要假设**环境变量',
+	'同一次调用',
+	'只允许用 `ssh-add -l`',
+	'不要在 agent 内执行其它 `ssh-add` 子命令',
 	'| `srv-b2` | ssh / scp / sftp |',
 ]) {
 	assert.ok(customText.includes(needle), `自定义配置文本缺少：${needle}`)
@@ -157,6 +197,8 @@ assert.ok(liveText.includes('| `srv-a` | ssh / scp / sftp |'), 'volatile 更新�
 assert.ok(liveText.includes('`-F` 参数**只允许**这一个固定字面量：`/opt/fixed/ssh_config`'), 'volatile 更新后 -F 应实时生效')
 assert.ok(liveText.includes('`ssh -F /opt/fixed/ssh_config <别名> <远程命令>`'), 'volatile 设置 -F 后应立即给出带 -F 的命令示例')
 assert.ok(liveText.includes('SSH_AUTH_SOCK'), 'volatile 设置 -F 后应立即注入 ssh-agent socket 提醒')
+assert.ok(liveText.includes('ssh-agent-discovery'), 'volatile 设置 -F 后应指向 ssh-agent 扫描 skill')
+assert.equal(liveRun.skills.length, 1, 'volatile 设置 -F 不应重复注册 skill')
 
 commandsRef.set(['ssh'])
 flagRef.set('')
@@ -419,7 +461,7 @@ assert.deepEqual(resets, ['forceConfigPath'], '可恢复 -F 路径默认值')
 
 const aliases = discoverAliases(sshConfig)
 console.log(
-	'PASS  sections=%d  aliasDiscovered=%d(%s)  commands=default:ssh,scp  flag=default:off+custom:on+agent-socket  volatile:live  client:detail-page-config  fallback=ok',
+	'PASS  sections=%d  aliasDiscovered=%d(%s)  commands=default:ssh,scp  flag=default:off+custom:on+agent-socket  skill=ssh-agent-discovery  volatile:live  client:detail-page-config  fallback=ok',
 	defaultRun.sections.length,
 	aliases.length,
 	aliases.join(','),

@@ -6,13 +6,20 @@ import z from '@deepseek-ai/schemastery'
 
 export const name = 'ssh-key-guard'
 
-export const inject = ['systemPrompt']
+export const inject = ['systemPrompt', 'skills']
 
 const SECTION_NAME = 'security:ssh-key-guard'
 
 const SECTION_ORDER = 10150
 const PACKAGE_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
 const DEFAULT_RULES_PATH = join(PACKAGE_DIR, 'rules.md')
+
+const SKILL_NAME = 'ssh-agent-discovery'
+const SKILL_PATH = join(PACKAGE_DIR, 'skills', `${SKILL_NAME}.md`)
+const SKILL_DESCRIPTION =
+	'扫描本机正在运行的 ssh-agent，验证并提取可用的 socket 路径（SSH_AUTH_SOCK），不要直接依赖可能失效的环境变量。当 SSH_AUTH_SOCK 为空、失效或 SSH 报 Permission denied (publickey) 时使用。'
+const SKILL_WHEN_TO_USE =
+	'需要 ssh / scp / sftp / git 通过 ssh-agent 认证，而环境变量 SSH_AUTH_SOCK 为空、已失效或不确定时；或远程访问报 Permission denied (publickey)。'
 const DEFAULT_SSH_CONFIG_PATH = join(homedir(), '.ssh', 'config')
 const MAX_ALIASES = 64
 
@@ -128,6 +135,28 @@ export function apply(ctx, config = {}) {
 			}),
 		'ssh-key-guard.section()',
 	)
+	ctx.effect(
+		() => registerAgentSkill(ctx),
+		'ssh-key-guard: ssh-agent skill',
+	)
+}
+
+function registerAgentSkill(ctx) {
+	let content
+	try {
+		content = readFileSync(SKILL_PATH, 'utf8')
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error)
+		ctx.logger?.warn?.(`ssh-key-guard: 无法读取 ssh-agent skill（${SKILL_PATH}）：${reason}`)
+		return () => {}
+	}
+	return ctx.skills.register({
+		name: SKILL_NAME,
+		description: SKILL_DESCRIPTION,
+		whenToUse: SKILL_WHEN_TO_USE,
+		content,
+		source: 'runtime',
+	})
 }
 
 function renderRules(settings) {
@@ -164,7 +193,7 @@ function fallbackRules(settings, live) {
 	const agentNote =
 		live.forceConfigPath === ''
 			? ''
-			: '\n- 认证走 ssh-agent 的 socket（`SSH_AUTH_SOCK`）；不要读取、复制、粘贴或导出任何私钥。'
+			: '\n- 认证走 ssh-agent：不要假设 `SSH_AUTH_SOCK` 已设置或仍然有效；先加载 `ssh-agent-discovery` skill 扫描正在运行的 ssh-agent 并提取 socket；同一次 bash 调用内用 `SSH_AUTH_SOCK=<路径>` 执行远程命令；不要读取/导出私钥，不要执行 `ssh-add`（`ssh-add -l` 探测例外，输出必须丢弃）。'
 	return `# 安全规则缺失（fail-safe）
 
 SSH 密钥安全规则文件当前不可读（\`${settings.rulesPath}\`）。在规则恢复前：
@@ -224,11 +253,11 @@ function forceConfigExample(command, forceConfigPath) {
 function sshAgentNote(forceConfigPath) {
 	if (forceConfigPath === '') return ''
 	return [
-		'远程认证可使用 ssh-agent 的 socket（环境变量 `SSH_AUTH_SOCK`，若宿主环境提供了它）：',
-		'`-F` 只指定 SSH 配置文件，不改变认证方式；不要读取、复制、粘贴、导出任何私钥或证书内容，',
-		'也不要用 `-i` / `-o IdentityFile=` 代替。',
-		'可用 `test -n "$SSH_AUTH_SOCK"` 确认 socket 是否存在；认证失败时停止，',
-		'并请用户在其自己的终端处理（例如 `ssh-add`），不要在 agent 内执行 `ssh-add`、`ssh-keygen` 或读取密钥文件。',
+		'远程认证使用 ssh-agent 的 socket：**不要假设**环境变量 `SSH_AUTH_SOCK` 已设置或仍然有效。',
+		'需要认证时，先加载 `ssh-agent-discovery` skill，按其中的脚本扫描本机正在运行的 ssh-agent，验证并提取可用的 socket 路径。',
+		'每次 `bash` 调用都是新 shell：把 socket 与远程命令放在同一次调用里，或在命令前显式加 `SSH_AUTH_SOCK=<路径>`；单独 `export` 不会跨调用保留。',
+		'只允许用 `ssh-add -l`（输出丢弃、只看退出码）探测 socket；不要读取、复制、粘贴或导出任何私钥或证书内容，也不要用 `-i` / `-o IdentityFile=` 代替。',
+		'不要在 agent 内执行其它 `ssh-add` 子命令、`ssh-keygen` 或读取密钥文件；找不到可用 socket 或认证失败时停止，并请用户在其自己的终端处理（例如 `eval $(ssh-agent) && ssh-add`）。',
 	].join('\n')
 }
 

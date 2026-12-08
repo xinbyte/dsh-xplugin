@@ -5,7 +5,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 | 插件 | 版本 | 功能 |
 |---|---|---|
 | dsh-content-guard | 0.5.0 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
-| dsh-ssh-key-guard | 0.4.0 | 向系统提示词注入 SSH 密钥安全规则（配置 -F 后提醒使用该路径与 ssh-agent socket） |
+| dsh-ssh-key-guard | 0.5.0 | 向系统提示词注入 SSH 密钥安全规则；启用时注册 ssh-agent-discovery skill，扫描运行中的 ssh-agent 并提取 socket（配置 -F 后提醒使用） |
 | dsh-terminal-appearance | 0.1.2 | 右侧终端 Nerd Font 图标与配色方案 |
 | dsh-npm-registries | 0.3.0 | 为插件管理器提供第三方 npm 注册表（Gitea npm）支持：本地注册表聚合代理，使注册表安装的插件可获得更新检查与一键更新 |
 
@@ -19,7 +19,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 
 ```bash
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-npm-registries/0.3.0/dsh-npm-registries-0.3.0.tgz
-dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.4.0 dsh-terminal-appearance@0.1.2
+dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.0 dsh-terminal-appearance@0.1.2
 ```
 
 - Gitea npm 包名**不带 scope**（是 `dsh-content-guard`，不是 `@xinb/dsh-content-guard`）。
@@ -32,7 +32,7 @@ dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.4.0 dsh
 
 ```bash
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-content-guard/0.5.0/dsh-content-guard-0.5.0.tgz
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.4.0/dsh-ssh-key-guard-0.4.0.tgz
+dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.5.0/dsh-ssh-key-guard-0.5.0.tgz
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-terminal-appearance/0.1.2/dsh-terminal-appearance-0.1.2.tgz
 ```
 
