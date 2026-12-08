@@ -1,7 +1,7 @@
 {
   "name": "dsh-ssh-key-guard",
-  "version": "0.4.0",
-  "description": "向系统提示词注入 SSH 密钥安全规则。",
+  "version": "0.5.0",
+  "description": "向系统提示词注入 SSH 密钥安全规则，并注册扫描 ssh-agent socket 的 skill。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -20,6 +20,7 @@
   "files": [
     "lib",
     "rules.md",
+    "skills",
     "cordis.patch.yml",
     "locale/*.json",
     "README.md"
@@ -41,7 +42,8 @@
         "0.2.0-rc.2": "compatible",
         "0.2.1-rc.1": "compatible",
         "0.2.1-rc.2": "compatible",
-        "0.2.1-rc.5": "compatible"
+        "0.2.1-rc.5": "compatible",
+        "0.2.2-rc.5": "compatible"
       }
     }
   },
