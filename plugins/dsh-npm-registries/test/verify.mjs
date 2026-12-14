@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import { gzipSync } from 'node:zlib'
 
 import {
 	DEFAULT_PORT,
 	DEFAULT_REGISTRY,
 	GITEA_NPM_REGISTRY,
 	createRegistryProxyServer,
+	enrichPackument,
 	normalizeConfig,
+	readDshFromTarball,
 	routesFor,
 } from '../lib/index.js'
 
@@ -16,11 +19,16 @@ const defaults = normalizeConfig()
 assert.equal(defaults.port, DEFAULT_PORT)
 assert.equal(defaults.fallbackRegistry, DEFAULT_REGISTRY)
 assert.equal(defaults.routes.length, 2)
+assert.equal(defaults.routes[0].enrich, true, '默认路由应补全 dsh 元数据')
+assert.equal(defaults.authTokenEnv, 'GITEA_TOKEN', '默认从 GITEA_TOKEN 读取 token')
+assert.equal(defaults.authTokenFile, '', '默认不读取 token 文件')
 
 assert.deepEqual(routesFor('dsh-content-guard', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
 assert.deepEqual(routesFor('dsh-npm-registries', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
 assert.deepEqual(routesFor('@xinb/anything', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
 assert.deepEqual(routesFor('left-pad', defaults), [DEFAULT_REGISTRY])
+
+assert.equal(normalizeConfig({ routes: [{ match: '^x$', registry: GITEA_NPM_REGISTRY, enrich: false }] }).routes[0].enrich, false)
 
 assert.throws(() => normalizeConfig({ port: 0 }), /port/)
 assert.throws(() => normalizeConfig({ fallbackRegistry: 'ftp://x' }), /fallbackRegistry/)
@@ -29,6 +37,37 @@ assert.throws(
 	/无效的 match/,
 )
 assert.throws(() => normalizeConfig({ routes: [{ match: '^x$', registry: 'not-a-url' }] }), /registry/)
+assert.throws(() => normalizeConfig({ routes: [{ match: '^x$', registry: GITEA_NPM_REGISTRY, enrich: 'yes' }] }), /enrich/)
+assert.throws(() => normalizeConfig({ authTokenEnv: 1 }), /authTokenEnv/)
+assert.throws(() => normalizeConfig({ authTokenFile: 1 }), /authTokenFile/)
+
+// --- tarball 解析 --------------------------------------------------------
+
+/** 构造一个最小的 gzip tar，用于测试 package.json 提取。 */
+function makeTarball(packageJson, entryName = 'package/package.json') {
+	const content = Buffer.from(JSON.stringify(packageJson))
+	const header = Buffer.alloc(512)
+	header.write(entryName, 0, 'utf8')
+	header.write(`${content.length.toString(8).padStart(11, '0')} `, 124, 'ascii')
+	header.write('0', 156, 'ascii')
+	const padding = Buffer.alloc((512 - (content.length % 512)) % 512)
+	return gzipSync(Buffer.concat([header, content, padding, Buffer.alloc(1024)]))
+}
+
+const bundleDsh = { bundle: { patch: './cordis.patch.yml' }, compatibility: { dsh: '>=0.2.0' } }
+assert.deepEqual(await readDshFromTarball(makeTarball({ name: 'x', version: '1.0.0', dsh: bundleDsh })), bundleDsh)
+assert.equal(await readDshFromTarball(makeTarball({ name: 'x', version: '1.0.0' })), undefined, '没有 dsh 时返回 undefined')
+assert.equal(
+	await readDshFromTarball(makeTarball({ name: 'x', dsh: { compatibility: {} } })),
+	undefined,
+	'dsh 没有 bundle 时不注入',
+)
+assert.equal(await readDshFromTarball(Buffer.from('not a tarball')), undefined, '损坏的 tarball 不应抛错')
+assert.deepEqual(
+	await readDshFromTarball(makeTarball({ name: 'x', dsh: bundleDsh }, 'pkg/package.json')),
+	bundleDsh,
+	'非标准根目录也能找到 package.json',
+)
 
 // --- 代理行为（本地 stub 上游，不访问外网） ------------------------------
 
@@ -44,6 +83,31 @@ function startStub(records) {
 			}
 			response.writeHead(200, { 'content-type': 'application/json' })
 			response.end(JSON.stringify(body))
+		})
+		server.listen(0, '127.0.0.1', () => resolve(server))
+	})
+}
+
+function startTarballStub(files, authorization) {
+	return new Promise((resolve) => {
+		const server = http.createServer((request, response) => {
+			if (authorization !== undefined && request.headers.authorization !== authorization) {
+				response.writeHead(401)
+				response.end()
+				return
+			}
+			const name = decodeURIComponent(String(request.url ?? '/').replace(/^\//, ''))
+			const body = files[name]
+			if (body === undefined) {
+				response.writeHead(404)
+				response.end()
+				return
+			}
+			response.writeHead(200, {
+				'content-type': 'application/octet-stream',
+				'content-length': String(body.length),
+			})
+			response.end(body)
 		})
 		server.listen(0, '127.0.0.1', () => resolve(server))
 	})
@@ -68,19 +132,25 @@ const portB = String(upstreamB.address().port)
 const settings = {
 	port: 0,
 	fallbackRegistry: `http://127.0.0.1:${portB}/`,
+	authTokenEnv: '',
+	authTokenFile: '',
 	routes: [
-		{ pattern: /^alpha$/, registry: `http://127.0.0.1:${portA}/` },
-		{ pattern: /^both$/, registry: `http://127.0.0.1:${portA}/` },
+		{ pattern: /^alpha$/, registry: `http://127.0.0.1:${portA}/`, enrich: true },
+		{ pattern: /^both$/, registry: `http://127.0.0.1:${portA}/`, enrich: true },
 	],
 }
 const proxy = createRegistryProxyServer(settings)
 const proxyPort = await listen(proxy)
 const base = `http://127.0.0.1:${proxyPort}/`
 
-async function get(path) {
-	const response = await fetch(base + path)
+async function getFrom(origin, path) {
+	const response = await fetch(origin + path)
 	const text = await response.text()
 	return { status: response.status, body: text ? JSON.parse(text) : null }
+}
+
+async function get(path) {
+	return getFrom(base, path)
 }
 
 assert.deepEqual(await get('alpha'), { status: 200, body: { name: 'alpha', 'dist-tags': { latest: '1.0.0' } } })
@@ -100,6 +170,164 @@ const post = await fetch(base + 'alpha', { method: 'POST' })
 assert.equal(post.status, 405)
 
 for (const server of [proxy, upstreamA, upstreamB]) {
+	await new Promise((resolve) => server.close(resolve))
+}
+
+// --- packument 元数据补全 ------------------------------------------------
+
+const tarballStub = await startTarballStub({
+	'alpha-1.0.0.tgz': makeTarball({ name: 'alpha', version: '1.0.0' }),
+	'alpha-1.1.0.tgz': makeTarball({ name: 'alpha', version: '1.1.0', dsh: bundleDsh }),
+	'beta-2.0.0.tgz': makeTarball({ name: 'beta', version: '2.0.0', dsh: bundleDsh }),
+})
+const tarballPort = String(tarballStub.address().port)
+
+const packumentA = await startStub({
+	alpha: {
+		name: 'alpha',
+		'dist-tags': { latest: '1.1.0' },
+		versions: {
+			'1.0.0': {
+				name: 'alpha',
+				version: '1.0.0',
+				dist: { tarball: `http://127.0.0.1:${tarballPort}/alpha-1.0.0.tgz`, integrity: 'sha512-a' },
+			},
+			'1.1.0': {
+				name: 'alpha',
+				version: '1.1.0',
+				dist: { tarball: `http://127.0.0.1:${tarballPort}/alpha-1.1.0.tgz`, integrity: 'sha512-b' },
+			},
+		},
+	},
+	beta: {
+		name: 'beta',
+		'dist-tags': { latest: '2.0.0' },
+		versions: {
+			'2.0.0': {
+				name: 'beta',
+				version: '2.0.0',
+				dist: { tarball: `http://127.0.0.1:${tarballPort}/beta-2.0.0.tgz`, integrity: 'sha512-c' },
+			},
+		},
+	},
+})
+const packumentPort = String(packumentA.address().port)
+
+const enrichSettings = {
+	port: 0,
+	fallbackRegistry: `http://127.0.0.1:${packumentPort}/`,
+	authTokenEnv: '',
+	authTokenFile: '',
+	routes: [
+		{ pattern: /^alpha$/, registry: `http://127.0.0.1:${packumentPort}/`, enrich: true },
+		{ pattern: /^beta$/, registry: `http://127.0.0.1:${packumentPort}/`, enrich: false },
+	],
+}
+const enrichProxy = createRegistryProxyServer(enrichSettings)
+const enrichBase = `http://127.0.0.1:${await listen(enrichProxy)}/`
+
+const enriched = await getFrom(enrichBase, 'alpha')
+assert.equal(enriched.body.versions['1.1.0'].dsh.bundle.patch, './cordis.patch.yml', '应把 latest 版本的 dsh 合并回 packument')
+assert.equal(enriched.body.versions['1.0.0'].dsh, undefined, '没有 dsh 的版本不应被注入')
+assert.equal(enriched.body.versions['1.1.0'].name, 'alpha', '其它字段应保持原样')
+
+const notEnriched = await getFrom(enrichBase, 'beta')
+assert.equal(notEnriched.body.versions['2.0.0'].dsh, undefined, 'enrich=false 的路由不应补全')
+
+// 认证：token 只发给与注册表同源的 tarball。
+const authTarball = makeTarball({ name: 'alpha', version: '1.1.0', dsh: bundleDsh })
+let authPort
+const authUpstream = http.createServer((request, response) => {
+	if (request.url === '/alpha') {
+		const tarball = `http://127.0.0.1:${authPort}/alpha-1.1.0.tgz`
+		response.writeHead(200, { 'content-type': 'application/json' })
+		response.end(JSON.stringify({
+			name: 'alpha',
+			'dist-tags': { latest: '1.1.0' },
+			versions: {
+				'1.1.0': { name: 'alpha', version: '1.1.0', dist: { tarball, integrity: 'sha512-d' } },
+			},
+		}))
+		return
+	}
+	if (request.headers.authorization !== 'token test-secret') {
+		response.writeHead(401)
+		response.end()
+		return
+	}
+	response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(authTarball.length) })
+	response.end(authTarball)
+})
+authPort = await listen(authUpstream)
+process.env.TEST_REGISTRY_TOKEN = 'test-secret'
+const authSettings = {
+	port: 0,
+	fallbackRegistry: `http://127.0.0.1:${authPort}/`,
+	authTokenEnv: 'TEST_REGISTRY_TOKEN',
+	authTokenFile: '',
+	routes: [{ pattern: /^alpha$/, registry: `http://127.0.0.1:${authPort}/`, enrich: true }],
+}
+const authProxy = createRegistryProxyServer(authSettings)
+const authBase = `http://127.0.0.1:${await listen(authProxy)}/`
+const authenticated = await getFrom(authBase, 'alpha')
+assert.equal(
+	authenticated.body.versions['1.1.0'].dsh?.bundle?.patch,
+	'./cordis.patch.yml',
+	'发送到同源 tarball 的 token 应可用',
+)
+delete process.env.TEST_REGISTRY_TOKEN
+
+// 安全：token 不能发给与注册表不同源的 tarball。
+let crossAuth = 'none'
+const crossTarball = http.createServer((request, response) => {
+	crossAuth = request.headers.authorization ?? ''
+	const body = makeTarball({ name: 'alpha', version: '1.1.0', dsh: bundleDsh })
+	response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(body.length) })
+	response.end(body)
+})
+const crossTarballPort = await listen(crossTarball)
+const crossPackumentStub = await startStub({
+	alpha: {
+		name: 'alpha',
+		'dist-tags': { latest: '1.1.0' },
+		versions: {
+			'1.1.0': {
+				name: 'alpha',
+				version: '1.1.0',
+				dist: { tarball: `http://127.0.0.1:${crossTarballPort}/alpha-1.1.0.tgz`, integrity: 'sha512-e' },
+			},
+		},
+	},
+})
+const crossPackumentPort = String(crossPackumentStub.address().port)
+process.env.TEST_REGISTRY_TOKEN = 'test-secret'
+const crossSettings = {
+	port: 0,
+	fallbackRegistry: `http://127.0.0.1:${crossPackumentPort}/`,
+	authTokenEnv: 'TEST_REGISTRY_TOKEN',
+	authTokenFile: '',
+	routes: [{ pattern: /^alpha$/, registry: `http://127.0.0.1:${crossPackumentPort}/`, enrich: true }],
+}
+const crossProxy = createRegistryProxyServer(crossSettings)
+const crossBase = `http://127.0.0.1:${await listen(crossProxy)}/`
+const crossed = await getFrom(crossBase, 'alpha')
+assert.equal(crossed.body.versions['1.1.0'].dsh?.bundle?.patch, './cordis.patch.yml', '不同源 tarball 仍可匿名读取')
+assert.equal(crossAuth, '', '不同源 tarball 不应收到 Authorization')
+delete process.env.TEST_REGISTRY_TOKEN
+
+// 直接调用 enrichPackument 也应保持幂等：已有 dsh 的版本不再请求 tarball。
+let calls = 0
+const once = {
+	'dist-tags': { latest: '1.0.0' },
+	versions: { '1.0.0': { name: 'once', version: '1.0.0', dsh: bundleDsh, dist: { tarball: 'http://127.0.0.1:1/x.tgz' } } },
+}
+await enrichPackument(once, async () => {
+	calls += 1
+	return undefined
+})
+assert.equal(calls, 0, '已有 dsh 的版本不应触发 tarball 读取')
+
+for (const server of [enrichProxy, packumentA, tarballStub, authProxy, authUpstream, crossProxy, crossPackumentStub, crossTarball]) {
 	await new Promise((resolve) => server.close(resolve))
 }
 

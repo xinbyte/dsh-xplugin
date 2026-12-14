@@ -1,7 +1,7 @@
 {
   "name": "dsh-npm-registries",
-  "version": "0.3.0",
-  "description": "为 DSH 插件管理器提供第三方 npm 包注册表（Gitea npm）支持：本地注册表聚合代理，作为插件管理器的注册表来源。",
+  "version": "0.4.0",
+  "description": "为 DSH 插件管理器提供第三方 npm 注册表（Gitea npm）支持：本地聚合代理，并补全 Gitea packument 缺失的 dsh 元数据。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -29,7 +29,8 @@
         "0.2.1-rc.1": "compatible",
         "0.2.1-rc.2": "compatible",
         "0.2.1-rc.5": "compatible",
-        "0.2.2-rc.1": "compatible"
+        "0.2.2-rc.1": "compatible",
+        "0.2.2-rc.5": "compatible"
       }
     }
   },

@@ -22,11 +22,33 @@ DSH 只对「以包名从注册表安装」的第三方 bundle 提供版本区�
 1. 在 `127.0.0.1:4781` 起一个极小的 **npm registry 元数据代理**：按包名把
    `GET /<package>` 的 metadata 请求路由到对应注册表，命中的第三方包优先问
    Gitea npm，其余问 npm 官方源；上游 404 时自动回退到 npm 官方源。
-2. 随包的 `cordis.patch.yml` 把这个代理设为 `plugin-manager` 的 `registry`。
+2. 对命中的 Gitea 路由补全 `dsh` 字段（见下节），使插件管理器能识别组合包。
+3. 随包的 `cordis.patch.yml` 把这个代理设为 `plugin-manager` 的 `registry`。
 
 于是 pnpm 始终只看到「一个注册表」（代理），既有 npm 官方源依赖照常解析和
 校验，Gitea npm 里的包也能以注册表 spec 安装 / 更新；tarball 仍由 pnpm 从包
 元数据里的 `dist.tarball` 地址（Gitea / npm 官方源）直接下载。
+
+## 为什么需要补全 `dsh`
+
+Gitea 的 npm registry 不是原样转发 `package.json`：它在发布时把 manifest 解析进
+固定的 `npm.Metadata` 结构体，读取 packument 时再由代码逐字段重建 version 对象。
+因此 `dsh` 这类自定义字段不会出现在 `pnpm view` 的结果里——即使 tarball 里的
+`package.json` 明确含有 `dsh.bundle`。插件管理器把 `dsh` 当作「是否组合包」的
+判据，于是注册表安装 / 更新会被拒绝（“这个版本没有声明组合包”）。
+
+代理会对路由命中的 packument 做补全：按每个版本的 `dist.tarball` 下载 tarball，
+解压并读取其中的 `package/package.json`，把 `dsh` 合并回 version 对象，再返回给
+pnpm。tarball 内容不可变，代理按 `dist.tarball + integrity` 做进程内缓存。
+
+限制与行为：
+
+- 只处理 `enrich: true` 的路由（默认路由都是）；`fallbackRegistry` 的包不补全。
+- latest 版本优先，单个 packument 最多补全 32 个版本；并发 4。
+- 单个 tarball 限制 8 MiB（压缩后）、32 MiB（解压后），超限跳过。
+- 下载失败、tarball 损坏或没有 `dsh` 时保留原 packument，不阻断安装。
+- 私有 Gitea 包的 tarball 需要认证；token 只发送给**与注册表最终地址同源**的
+  tarball（302 到规范域名后也按最终地址判断），不会发给其它 `dist.tarball` 主机。
 
 ## 配置
 
@@ -34,22 +56,28 @@ DSH 只对「以包名从注册表安装」的第三方 bundle 提供版本区�
 |---|---|---|
 | `port` | `4781` | 代理监听端口（仅监听 127.0.0.1）。改动后必须同步修改 `cordis.patch.yml` 里的 registry 地址 |
 | `fallbackRegistry` | `https://registry.npmjs.org/` | 没有路由命中的包使用的注册表，也是路由注册表 404 时的兜底 |
-| `routes` | Gitea 路由（见下） | 路由规则：`match` 为正则源码，`registry` 为目标注册表 |
+| `routes` | Gitea 路由（见下） | 路由规则：`match` 为正则源码，`registry` 为目标注册表，`enrich` 是否补全 `dsh`（默认 `true`） |
+| `authTokenEnv` | `GITEA_TOKEN` | 读取包下载 token 的环境变量名；留空表示不读环境变量 |
+| `authTokenFile` | `''` | 读取包下载 token 的文件路径；非空时在环境变量没有 token 时读取。token 不会写入日志 |
 
 默认路由：
 
 ```js
 [
-  { match: '^@xinb\\/', registry: 'https://git.xinb.cc/api/packages/xinb/npm/' },
+  { match: '^@xinb\\/', registry: 'https://git.xinb.cc/api/packages/xinb/npm/', enrich: true },
   {
     match: '^dsh-(content-guard|ssh-key-guard|terminal-appearance|npm-registries)$',
     registry: 'https://git.xinb.cc/api/packages/xinb/npm/',
+    enrich: true,
   },
 ]
 ```
 
-新增自己的第三方包时，在插件详情页的配置里追加一条 `routes` 即可（正则匹配
-包名）。代理只做元数据转发，不做缓存，也不代理 tarball。
+新增自己的第三方包时，在插件配置里追加一条 `routes` 即可（正则匹配包名）。
+私有 Gitea 包需要在插件配置里提供 `authTokenFile`（推荐，例如
+`/data/dsh/home/.gitea-token`）或设置 `authTokenEnv` 指向的环境变量；token 只需
+`read:package`（`write:package` 也包含读权限）。代理只转发公开的注册表元数据，
+不代理 tarball，也不保存 token。
 
 ## 安装
 
@@ -70,12 +98,12 @@ dsh plugin --profile web add dsh-content-guard@0.5.0
   注册表恢复为 pnpm 默认值；此时若 profile 里已有 Gitea npm 包，后续 pnpm
   操作可能因 lockfile 元数据校验失败而中断。要停用它，先卸载那些包或把依赖
   换回 tarball URL。
-- 代理只监听回环地址，不校验请求来源；它只转发公开的 registry metadata，
-  不持有凭据。
+- 代理只监听回环地址，不校验请求来源；它只转发 registry metadata 与补全所需的
+  tarball 读取。
 - patch 会整体替换 `plugin-manager` 行的 config。如果你在 profile 的
   `cordis.patch.yml` 再覆盖该行，你的层优先级更高，需要自行保留 `registry`
   与 `fallbackRegistries`。
-- 需要认证的私有注册表暂未支持（上游请求不带凭据）。
+- 补全依赖从注册表读取 tarball；需要认证的私有注册表请配置 token。
 
 ## 测试
 
