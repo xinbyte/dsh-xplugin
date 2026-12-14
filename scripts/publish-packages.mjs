@@ -40,7 +40,7 @@ const HELP = `把 dist/ 里的插件 tarball 发布到 Gitea / Forgejo 的包注
 用法：node scripts/publish-packages.mjs [选项]
 
 选项：
-  --host <url>        注册表地址（默认 https://git.xinb.cc）
+  --host <url>        注册表地址（默认 https://git.ixinb.com，规范域名；git.xinb.cc 会 301 跳转并丢掉鉴权头）
   --owner <name>      仓库属主（默认 xinb）
   --type <kind>       generic | npm | both（默认 generic）
   --scope <name>      npm 包 scope（默认与 owner 相同）
@@ -63,7 +63,7 @@ const HELP = `把 dist/ 里的插件 tarball 发布到 Gitea / Forgejo 的包注
 
 function parseArgs(argv) {
   const options = {
-    host: 'https://git.xinb.cc',
+    host: 'https://git.ixinb.com',
     owner: 'xinb',
     type: 'generic',
     scope: undefined,
@@ -209,6 +209,8 @@ function npmAuthEnv(options, token) {
     npm_config_update_notifier: 'false',
     npm_config_fund: 'false',
     npm_config_audit: 'false',
+    // HOME 里的 npm 缓存可能属主不对/不可写；与 build / publish-npmjs 保持一致。
+    npm_config_cache: process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE ?? join(tmpdir(), 'dsh-xplugin-npm-cache'),
   }
   if (options.insecure) env.npm_config_strict_ssl = 'false'
   return env
