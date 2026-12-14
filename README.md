@@ -7,7 +7,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 | dsh-content-guard | 0.5.0 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
 | dsh-ssh-key-guard | 0.5.0 | 向系统提示词注入 SSH 密钥安全规则；启用时注册 ssh-agent-discovery skill，扫描运行中的 ssh-agent 并提取 socket（配置 -F 后提醒使用） |
 | dsh-terminal-appearance | 0.1.2 | 右侧终端 Nerd Font 图标与配色方案 |
-| dsh-npm-registries | 0.3.0 | 为插件管理器提供第三方 npm 注册表（Gitea npm）支持：本地注册表聚合代理，使注册表安装的插件可获得更新检查与一键更新 |
+| dsh-npm-registries | 0.4.0 | 为插件管理器提供第三方 npm 注册表（Gitea npm）支持：本地聚合代理，并补全 Gitea packument 缺失的 dsh 元数据，使注册表安装的插件可获得更新检查与一键更新 |
 
 ## 安装
 
@@ -18,7 +18,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 先装注册表代理插件，再把其它插件按包名从 Gitea npm 安装：
 
 ```bash
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-npm-registries/0.3.0/dsh-npm-registries-0.3.0.tgz
+dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-npm-registries/0.4.0/dsh-npm-registries-0.4.0.tgz
 dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.0 dsh-terminal-appearance@0.1.2
 ```
 
