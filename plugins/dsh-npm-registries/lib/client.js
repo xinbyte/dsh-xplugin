@@ -323,6 +323,30 @@ window.__ModuleLoader__.load({
 
 		const inject = ['slots', 'locale', 'configForms']
 
+		/**
+		 * 同一个表单注册到两处：
+		 * - plugins.bundle.config：插件包详情页顶部，打开包就能看到；
+		 * - plugins.row.config：npm-registries 行详情，点行上的「配置」进入。
+		 */
+		function registerConfigSlots(ctx, form) {
+			const slots = [
+				{ name: 'plugins.bundle.config', key: 'dsh-npm-registries', label: 'bundle' },
+				{ name: 'plugins.row.config', key: ROW_KEY, label: 'row' },
+			]
+			for (const { name, key, label } of slots) {
+				ctx.effect(
+					() =>
+						ctx.slots.inject(name, () =>
+							ctx.slots.register(
+								{ name, key, locale: NS, inject: () => form.inject() },
+								NpmRegistriesSettings,
+							),
+						),
+					`npm-registries: ${label} config page`,
+				)
+			}
+		}
+
 		function apply(ctx) {
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'npm-registries: copy')
 			injectStyle('form.css', FORM_CSS)
@@ -330,22 +354,7 @@ window.__ModuleLoader__.load({
 			const scope = ctx.configForms.get(ROW_ID)
 			const form = new RegistrySettingsForm(scope)
 			ctx.effect(() => () => form.dispose(), 'npm-registries: settings form')
-
-			ctx.effect(
-				() =>
-					ctx.slots.inject('plugins.row.config', () =>
-						ctx.slots.register(
-							{
-								name: 'plugins.row.config',
-								key: ROW_KEY,
-								locale: NS,
-								inject: () => form.inject(),
-							},
-							NpmRegistriesSettings,
-						),
-					),
-				'npm-registries: row config page',
-			)
+			registerConfigSlots(ctx, form)
 		}
 
 		exports.inject = inject
