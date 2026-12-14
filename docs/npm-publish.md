@@ -18,7 +18,7 @@ Gitea 内网源的发布流程见根目录 README 的「源码构建」一节；
 | 包名 | 版本 | npm 官方源 |
 |---|---|---|
 | `dsh-content-guard` | 0.5.0 | 未占用（404） |
-| `dsh-ssh-key-guard` | 0.5.0 | 未占用（404） |
+| `dsh-ssh-key-guard` | 0.5.1 | 未占用（404） |
 | `dsh-terminal-appearance` | 0.1.2 | 未占用（404） |
 | `dsh-npm-registries` | 0.5.1 | 未占用（404） |
 
