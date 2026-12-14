@@ -1,14 +1,25 @@
 {
   "name": "dsh-npm-registries",
-  "version": "0.4.0",
-  "description": "为 DSH 插件管理器提供第三方 npm 注册表（Gitea npm）支持：本地聚合代理，并补全 Gitea packument 缺失的 dsh 元数据。",
+  "version": "0.5.0",
+  "description": "为 DSH 插件管理器提供第三方 npm 注册表支持：本地聚合代理、源地址与优先级可在插件页配置，并补全 Gitea packument 缺失的 dsh 元数据。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "npm",
+    "registry",
+    "gitea"
+  ],
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": {
       "default": "./lib/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client": {
+      "default": "./lib/client.js"
+    }
   },
   "scripts": {
     "test": "node test/verify.mjs"
@@ -32,6 +43,13 @@
         "0.2.2-rc.1": "compatible",
         "0.2.2-rc.5": "compatible"
       }
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   },
   "xplugin": {

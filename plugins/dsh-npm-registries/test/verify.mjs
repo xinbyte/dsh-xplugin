@@ -3,7 +3,9 @@ import http from 'node:http'
 import { gzipSync } from 'node:zlib'
 
 import {
+	DEFAULT_MATCH,
 	DEFAULT_PORT,
+	DEFAULT_PRIORITY,
 	DEFAULT_REGISTRY,
 	GITEA_NPM_REGISTRY,
 	createRegistryProxyServer,
@@ -17,29 +19,62 @@ import {
 
 const defaults = normalizeConfig()
 assert.equal(defaults.port, DEFAULT_PORT)
-assert.equal(defaults.fallbackRegistry, DEFAULT_REGISTRY)
-assert.equal(defaults.routes.length, 2)
-assert.equal(defaults.routes[0].enrich, true, '默认路由应补全 dsh 元数据')
+assert.equal(defaults.priority, DEFAULT_PRIORITY)
+assert.deepEqual(defaults.customRegistries, [GITEA_NPM_REGISTRY], '默认自定义源是 Gitea')
+assert.equal(defaults.officialRegistry, DEFAULT_REGISTRY, '默认官方源是 registry.npmjs.org')
+assert.equal(defaults.matchSource, DEFAULT_MATCH)
+assert.equal(defaults.enrich, true, '默认补全 dsh 元数据')
 assert.equal(defaults.authTokenEnv, 'GITEA_TOKEN', '默认从 GITEA_TOKEN 读取 token')
 assert.equal(defaults.authTokenFile, '', '默认不读取 token 文件')
 
+// 自定义优先：先问自定义源，官方源兜底。
 assert.deepEqual(routesFor('dsh-content-guard', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
 assert.deepEqual(routesFor('dsh-npm-registries', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
 assert.deepEqual(routesFor('@xinb/anything', defaults), [GITEA_NPM_REGISTRY, DEFAULT_REGISTRY])
+// 不匹配 match 的包只问官方源。
 assert.deepEqual(routesFor('left-pad', defaults), [DEFAULT_REGISTRY])
 
-assert.equal(normalizeConfig({ routes: [{ match: '^x$', registry: GITEA_NPM_REGISTRY, enrich: false }] }).routes[0].enrich, false)
+// 官方优先：官方源在前，404 后再回退自定义源。
+const officialFirst = normalizeConfig({ priority: 'official' })
+assert.deepEqual(routesFor('dsh-content-guard', officialFirst), [DEFAULT_REGISTRY, GITEA_NPM_REGISTRY])
+assert.deepEqual(routesFor('left-pad', officialFirst), [DEFAULT_REGISTRY])
+
+// 多个自定义源保持配置顺序，并去掉与官方源重复的项。
+const multi = normalizeConfig({
+	customRegistries: ['https://a.example/npm', 'https://b.example/npm', 'https://registry.npmjs.org/'],
+	officialRegistry: DEFAULT_REGISTRY,
+	match: '^@corp/',
+})
+assert.deepEqual(routesFor('@corp/x', multi), ['https://a.example/npm/', 'https://b.example/npm/', DEFAULT_REGISTRY])
+assert.deepEqual(routesFor('@corp/x', { ...multi, priority: 'official' }), [DEFAULT_REGISTRY, 'https://a.example/npm/', 'https://b.example/npm/'])
+
+// 留空自定义源时只剩官方源。
+const officialOnly = normalizeConfig({ customRegistries: [] })
+assert.deepEqual(officialOnly.customRegistries, [])
+assert.deepEqual(routesFor('dsh-content-guard', officialOnly), [DEFAULT_REGISTRY])
+
+// 自定义源地址缺少结尾斜杠时自动补齐。
+assert.deepEqual(normalizeConfig({ customRegistries: ['https://x.example/npm'] }).customRegistries, ['https://x.example/npm/'])
 
 assert.throws(() => normalizeConfig({ port: 0 }), /port/)
-assert.throws(() => normalizeConfig({ fallbackRegistry: 'ftp://x' }), /fallbackRegistry/)
-assert.throws(
-	() => normalizeConfig({ routes: [{ match: '(', registry: GITEA_NPM_REGISTRY }] }),
-	/无效的 match/,
-)
-assert.throws(() => normalizeConfig({ routes: [{ match: '^x$', registry: 'not-a-url' }] }), /registry/)
-assert.throws(() => normalizeConfig({ routes: [{ match: '^x$', registry: GITEA_NPM_REGISTRY, enrich: 'yes' }] }), /enrich/)
+assert.throws(() => normalizeConfig({ priority: 'newest' }), /priority/)
+assert.throws(() => normalizeConfig({ customRegistries: 'https://x.example/' }), /customRegistries/)
+assert.throws(() => normalizeConfig({ customRegistries: ['ftp://x'] }), /customRegistries/)
+assert.throws(() => normalizeConfig({ customRegistries: [42] }), /customRegistries/)
+assert.throws(() => normalizeConfig({ officialRegistry: 'not-a-url' }), /officialRegistry/)
+assert.throws(() => normalizeConfig({ match: '(' }), /无效的 match/)
+assert.throws(() => normalizeConfig({ match: '' }), /match/)
+assert.throws(() => normalizeConfig({ enrich: 'yes' }), /enrich/)
 assert.throws(() => normalizeConfig({ authTokenEnv: 1 }), /authTokenEnv/)
 assert.throws(() => normalizeConfig({ authTokenFile: 1 }), /authTokenFile/)
+
+// volatile 字段（设置页保存后的引用）按当前值读取。
+const volatileValue = (value) => ({ get: () => value })
+assert.deepEqual(
+	normalizeConfig({ priority: volatileValue('official'), customRegistries: volatileValue([]) }).priority,
+	'official',
+)
+assert.deepEqual(normalizeConfig({ customRegistries: volatileValue([]) }).customRegistries, [])
 
 // --- tarball 解析 --------------------------------------------------------
 
@@ -131,13 +166,13 @@ const portA = String(upstreamA.address().port)
 const portB = String(upstreamB.address().port)
 const settings = {
 	port: 0,
-	fallbackRegistry: `http://127.0.0.1:${portB}/`,
+	priority: 'custom',
+	customRegistries: [`http://127.0.0.1:${portA}/`],
+	officialRegistry: `http://127.0.0.1:${portB}/`,
+	match: /^alpha$|^both$/,
+	enrich: true,
 	authTokenEnv: '',
 	authTokenFile: '',
-	routes: [
-		{ pattern: /^alpha$/, registry: `http://127.0.0.1:${portA}/`, enrich: true },
-		{ pattern: /^both$/, registry: `http://127.0.0.1:${portA}/`, enrich: true },
-	],
 }
 const proxy = createRegistryProxyServer(settings)
 const proxyPort = await listen(proxy)
@@ -159,7 +194,7 @@ assert.deepEqual(await get('beta'), { status: 200, body: { name: 'beta', 'dist-t
 assert.deepEqual(await get('both'), { status: 200, body: { name: 'both-from-a' } })
 // 没有路由命中且兜底也没有：404。
 assert.deepEqual(await get('gamma'), { status: 404, body: { error: 'not found' } })
-// scoped 包名解码后也能路由到兜底注册表。
+// 不匹配 match 的包直接问官方源。
 assert.deepEqual(await get('%40x%2Fy'), { status: 200, body: { name: '@x/y' } })
 
 const head = await fetch(base + 'alpha', { method: 'HEAD' })
@@ -169,9 +204,21 @@ assert.equal(head.headers.get('content-type'), 'application/json')
 const post = await fetch(base + 'alpha', { method: 'POST' })
 assert.equal(post.status, 405)
 
+// 官方优先：both 在 A 与 B 都有，应取 B。
+const officialProxy = createRegistryProxyServer({ ...settings, priority: 'official' })
+const officialBase = `http://127.0.0.1:${await listen(officialProxy)}/`
+assert.deepEqual(await getFrom(officialBase, 'both'), { status: 200, body: { name: 'both-from-b' } })
+assert.deepEqual(await getFrom(officialBase, 'alpha'), { status: 200, body: { name: 'alpha', 'dist-tags': { latest: '1.0.0' } } })
+
+// 运行中刷新 settings（模拟设置页保存后 Host 原地更新）。
+settings.priority = 'official'
+assert.deepEqual(await get('both'), { status: 200, body: { name: 'both-from-b' } })
+settings.priority = 'custom'
+
 for (const server of [proxy, upstreamA, upstreamB]) {
 	await new Promise((resolve) => server.close(resolve))
 }
+await new Promise((resolve) => officialProxy.close(resolve))
 
 // --- packument 元数据补全 ------------------------------------------------
 
@@ -213,15 +260,31 @@ const packumentA = await startStub({
 })
 const packumentPort = String(packumentA.address().port)
 
+// 官方源用另一个 stub：正式环境里官方源不需要补全。
+const officialStub = await startStub({
+	beta: {
+		name: 'beta',
+		'dist-tags': { latest: '2.0.0' },
+		versions: {
+			'2.0.0': {
+				name: 'beta',
+				version: '2.0.0',
+				dist: { tarball: `http://127.0.0.1:${tarballPort}/beta-2.0.0.tgz`, integrity: 'sha512-c' },
+			},
+		},
+	},
+})
+const officialPort = String(officialStub.address().port)
+
 const enrichSettings = {
 	port: 0,
-	fallbackRegistry: `http://127.0.0.1:${packumentPort}/`,
+	priority: 'custom',
+	customRegistries: [`http://127.0.0.1:${packumentPort}/`],
+	officialRegistry: `http://127.0.0.1:${officialPort}/`,
+	match: /^alpha$/,
+	enrich: true,
 	authTokenEnv: '',
 	authTokenFile: '',
-	routes: [
-		{ pattern: /^alpha$/, registry: `http://127.0.0.1:${packumentPort}/`, enrich: true },
-		{ pattern: /^beta$/, registry: `http://127.0.0.1:${packumentPort}/`, enrich: false },
-	],
 }
 const enrichProxy = createRegistryProxyServer(enrichSettings)
 const enrichBase = `http://127.0.0.1:${await listen(enrichProxy)}/`
@@ -231,8 +294,15 @@ assert.equal(enriched.body.versions['1.1.0'].dsh.bundle.patch, './cordis.patch.y
 assert.equal(enriched.body.versions['1.0.0'].dsh, undefined, '没有 dsh 的版本不应被注入')
 assert.equal(enriched.body.versions['1.1.0'].name, 'alpha', '其它字段应保持原样')
 
-const notEnriched = await getFrom(enrichBase, 'beta')
-assert.equal(notEnriched.body.versions['2.0.0'].dsh, undefined, 'enrich=false 的路由不应补全')
+// 不匹配 match 的包走官方源，不补全。
+const officialBeta = await getFrom(enrichBase, 'beta')
+assert.equal(officialBeta.body.versions['2.0.0'].dsh, undefined, '官方源不补全 dsh 元数据')
+
+// enrich=false 时自定义源也不补全。
+const noEnrichProxy = createRegistryProxyServer({ ...enrichSettings, enrich: false })
+const noEnrichBase = `http://127.0.0.1:${await listen(noEnrichProxy)}/`
+const notEnriched = await getFrom(noEnrichBase, 'alpha')
+assert.equal(notEnriched.body.versions['1.1.0'].dsh, undefined, 'enrich=false 时不应补全')
 
 // 认证：token 只发给与注册表同源的 tarball。
 const authTarball = makeTarball({ name: 'alpha', version: '1.1.0', dsh: bundleDsh })
@@ -262,10 +332,13 @@ authPort = await listen(authUpstream)
 process.env.TEST_REGISTRY_TOKEN = 'test-secret'
 const authSettings = {
 	port: 0,
-	fallbackRegistry: `http://127.0.0.1:${authPort}/`,
+	priority: 'custom',
+	customRegistries: [`http://127.0.0.1:${authPort}/`],
+	officialRegistry: 'http://127.0.0.1:1/',
+	match: /^alpha$/,
+	enrich: true,
 	authTokenEnv: 'TEST_REGISTRY_TOKEN',
 	authTokenFile: '',
-	routes: [{ pattern: /^alpha$/, registry: `http://127.0.0.1:${authPort}/`, enrich: true }],
 }
 const authProxy = createRegistryProxyServer(authSettings)
 const authBase = `http://127.0.0.1:${await listen(authProxy)}/`
@@ -303,10 +376,13 @@ const crossPackumentPort = String(crossPackumentStub.address().port)
 process.env.TEST_REGISTRY_TOKEN = 'test-secret'
 const crossSettings = {
 	port: 0,
-	fallbackRegistry: `http://127.0.0.1:${crossPackumentPort}/`,
+	priority: 'custom',
+	customRegistries: [`http://127.0.0.1:${crossPackumentPort}/`],
+	officialRegistry: 'http://127.0.0.1:1/',
+	match: /^alpha$/,
+	enrich: true,
 	authTokenEnv: 'TEST_REGISTRY_TOKEN',
 	authTokenFile: '',
-	routes: [{ pattern: /^alpha$/, registry: `http://127.0.0.1:${crossPackumentPort}/`, enrich: true }],
 }
 const crossProxy = createRegistryProxyServer(crossSettings)
 const crossBase = `http://127.0.0.1:${await listen(crossProxy)}/`
@@ -327,8 +403,58 @@ await enrichPackument(once, async () => {
 })
 assert.equal(calls, 0, '已有 dsh 的版本不应触发 tarball 读取')
 
-for (const server of [enrichProxy, packumentA, tarballStub, authProxy, authUpstream, crossProxy, crossPackumentStub, crossTarball]) {
+for (const server of [
+	enrichProxy,
+	noEnrichProxy,
+	packumentA,
+	officialStub,
+	tarballStub,
+	authProxy,
+	authUpstream,
+	crossProxy,
+	crossPackumentStub,
+	crossTarball,
+]) {
 	await new Promise((resolve) => server.close(resolve))
 }
+
+// --- 浏览器端字段解析 ----------------------------------------------------
+
+let client
+globalThis.window = {
+	__ModuleLoader__: {
+		load: ({ factory }) => {
+			client = factory((id) => {
+				if (id === 'react') return { createElement: () => null, useId: () => 'test-id' }
+				return { SettingsForm: () => null, SettingsFormModel: class {}, Switch: () => null }
+			})
+		},
+	},
+}
+await import('../lib/client.js')
+assert.ok(client?.__test, '客户端应导出解析辅助函数')
+
+const clientTests = client.__test
+assert.deepEqual(clientTests.parseRegistryList('https://a.example/npm\nhttps://b.example/npm'), {
+	kind: 'set',
+	value: ['https://a.example/npm', 'https://b.example/npm'],
+})
+assert.deepEqual(clientTests.parseRegistryList('  \n '), { kind: 'set', value: [] })
+assert.equal(clientTests.parseRegistryList('ftp://x'), undefined, '非 http(s) 地址应判为无效')
+assert.equal(clientTests.parseRegistryList('https://a.example/\nnot-a-url'), undefined)
+assert.deepEqual(clientTests.parseRegistryUrl('https://a.example/npm'), { kind: 'set', value: 'https://a.example/npm' })
+assert.deepEqual(clientTests.parseRegistryUrl('  '), { kind: 'clear' })
+assert.equal(clientTests.parseRegistryUrl('nope'), undefined)
+assert.deepEqual(clientTests.parseMatch('^dsh-'), { kind: 'set', value: '^dsh-' })
+assert.deepEqual(clientTests.parseMatch('  '), { kind: 'clear' })
+assert.equal(clientTests.parseMatch('('), undefined, '无效正则应判为无效')
+
+const specs = Object.fromEntries(clientTests.fieldSpecs().map((spec) => [spec.field, spec]))
+assert.equal(specs.priority.format('official'), 'official')
+assert.deepEqual(specs.priority.parse('custom'), { kind: 'set', value: 'custom' })
+assert.equal(specs.priority.parse('latest'), undefined)
+assert.equal(specs.customRegistries.format(['https://a.example/']), 'https://a.example/')
+assert.deepEqual(specs.enrich.parse('false'), { kind: 'set', value: false })
+assert.equal(specs.enrich.parse('yes'), undefined)
 
 console.log('dsh-npm-registries: ok')

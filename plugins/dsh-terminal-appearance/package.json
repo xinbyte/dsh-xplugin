@@ -2,6 +2,14 @@
   "name": "dsh-terminal-appearance",
   "version": "0.1.2",
   "description": "右侧终端 Nerd Font 图标与配色方案。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "terminal",
+    "nerd-font",
+    "theme"
+  ],
   "type": "module",
   "main": "lib/index.js",
   "exports": {

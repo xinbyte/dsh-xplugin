@@ -4,10 +4,11 @@
  * 让 DSH 的插件管理器能安装 / 更新来自第三方 npm 注册表（默认 Gitea npm）
  * 的包，同时不改动 profile 的默认文件：
  *
- * 1. 在 127.0.0.1 上起一个极小的 npm registry 元数据代理，按包名把请求路由到
- *    对应注册表（第三方包 → Gitea npm，其余 → npm 官方源，并在 404 时回退）。
- * 2. 随包的 `cordis.patch.yml` 把这个代理地址追加到 `plugin-manager` 行的
- *    `fallbackRegistries`，于是插件管理器的安装 / 更新检查会走到代理。
+ * 1. 在 127.0.0.1 上起一个极小的 npm registry 元数据代理，按包名与优先级把请求
+ *    路由到自定义源或 npm 官方源（先问的源 404 时回退到另一个）。
+ * 2. 随包的 `cordis.patch.yml` 把这个代理设为 `plugin-manager` 行的
+ *    `registry`，于是插件管理器的安装 / 更新检查会走到代理。
+ * 3. 浏览器端（`./client`）在插件页提供配置页，可改源地址与优先级。
  *
  * Gitea 的 npm 实现只按固定结构体重建 packument（见 modules/packages/npm），
  * 发布包里的 `dsh` 自定义字段不会出现在 `pnpm view` 的结果里。插件管理器据此
@@ -52,89 +53,131 @@ const MAX_CACHE_ENTRIES = 512
 
 const gunzipAsync = promisify(gunzip)
 
-const DEFAULT_ROUTES = [
-	{ match: '^@xinb\\/', registry: GITEA_NPM_REGISTRY, enrich: true },
-	{
-		match: '^dsh-(content-guard|ssh-key-guard|terminal-appearance|npm-registries)$',
-		registry: GITEA_NPM_REGISTRY,
-		enrich: true,
-	},
-]
+/** 默认优先级：自定义源优先（与旧行为一致，dsh-* 先问自定义源）。 */
+export const DEFAULT_PRIORITY = 'custom'
 
+/** 默认走自定义源的包名：@xinb/ 作用域与四个自研 dsh-* 插件。 */
+export const DEFAULT_MATCH = '^(?:@xinb/|dsh-(?:content-guard|ssh-key-guard|terminal-appearance|npm-registries)$)'
+
+/** UI 表单里可编辑的字段都标记为 volatile：保存后原地生效，不重启插件。 */
 export const Config = z.object({
 	port: z.number().step(1).min(1).max(65535).default(DEFAULT_PORT),
-	fallbackRegistry: z.string().pattern(REGISTRY_URL).default(DEFAULT_REGISTRY),
-	routes: z
-		.array(
-			z.object({
-				match: z.string(),
-				registry: z.string().pattern(REGISTRY_URL),
-				enrich: z.boolean().default(true),
-			}),
-		)
-		.default(DEFAULT_ROUTES),
+	priority: z.union(['custom', 'official']).default(DEFAULT_PRIORITY).volatile(),
+	customRegistries: z.array(z.string().pattern(REGISTRY_URL)).default([GITEA_NPM_REGISTRY]).volatile(),
+	officialRegistry: z.string().pattern(REGISTRY_URL).default(DEFAULT_REGISTRY).volatile(),
+	match: z.string().default(DEFAULT_MATCH).volatile(),
+	enrich: z.boolean().default(true).volatile(),
 	authTokenEnv: z.string().default('GITEA_TOKEN'),
 	authTokenFile: z.string().default(''),
 })
 
-/** @typedef {{ port: number, fallbackRegistry: string, authTokenEnv: string, authTokenFile: string, routes: { pattern: RegExp, registry: string, enrich: boolean }[] }} ProxySettings */
+/** @typedef {{ port: number, priority: 'custom' | 'official', customRegistries: string[], officialRegistry: string, match: RegExp, matchSource: string, enrich: boolean, authTokenEnv: string, authTokenFile: string }} ProxySettings */
 
 /**
- * 校验并规范化插件配置。
- * @param {Partial<ProxySettings> & { routes?: { match: string, registry: string, enrich?: boolean }[] }} config
- * @returns {ProxySettings}
+ * 读取配置字段的当前值。volatile 字段在 Config 解析后是带 get() 的引用，
+ * 设置页保存后同一个引用会返回新值，因此每次请求都重新读取。
+ * @template T
+ * @param {T | { get(): T }} value
+ * @returns {T}
  */
-export function normalizeConfig(config = {}) {
-	const port = config.port ?? DEFAULT_PORT
-	if (!Number.isInteger(port) || port < 1 || port > 65535) {
-		throw new Error(`dsh-npm-registries: port 必须是 1-65535 的整数（收到 ${String(port)}）`)
-	}
-	const fallbackRegistry = config.fallbackRegistry ?? DEFAULT_REGISTRY
-	if (!REGISTRY_URL.test(fallbackRegistry)) {
-		throw new Error(`dsh-npm-registries: fallbackRegistry 不是 http(s) URL：${fallbackRegistry}`)
-	}
-	const authTokenEnv = config.authTokenEnv ?? 'GITEA_TOKEN'
-	if (typeof authTokenEnv !== 'string') {
-		throw new Error('dsh-npm-registries: authTokenEnv 必须是字符串')
-	}
-	const authTokenFile = config.authTokenFile ?? ''
-	if (typeof authTokenFile !== 'string') {
-		throw new Error('dsh-npm-registries: authTokenFile 必须是字符串')
-	}
-	const rawRoutes = config.routes ?? DEFAULT_ROUTES
-	const routes = rawRoutes.map((route) => {
-		if (!route || typeof route.match !== 'string' || typeof route.registry !== 'string') {
-			throw new Error('dsh-npm-registries: routes 的每一项都需要 match 与 registry')
-		}
-		if (!REGISTRY_URL.test(route.registry)) {
-			throw new Error(`dsh-npm-registries: routes 的 registry 不是 http(s) URL：${route.registry}`)
-		}
-		if (route.enrich !== undefined && typeof route.enrich !== 'boolean') {
-			throw new Error('dsh-npm-registries: routes 的 enrich 必须是布尔值')
-		}
-		let pattern
-		try {
-			pattern = new RegExp(route.match)
-		} catch (error) {
-			throw new Error(`dsh-npm-registries: 无效的 match 正则 ${JSON.stringify(route.match)}：${error.message}`)
-		}
-		return { pattern, registry: route.registry, enrich: route.enrich ?? true }
-	})
-	return { port, fallbackRegistry, authTokenEnv, authTokenFile, routes }
+function readConfigValue(value) {
+	return value !== null && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
 }
 
 /**
- * 为包名计算要依次询问的注册表地址：命中的路由在前，默认注册表兜底，并去重。
+ * 校验并规范化插件配置。
+ * @param {Partial<Record<keyof ProxySettings, any>>} config
+ * @returns {ProxySettings}
+ */
+export function normalizeConfig(config = {}) {
+	const port = readConfigValue(config.port) ?? DEFAULT_PORT
+	if (!Number.isInteger(port) || port < 1 || port > 65535) {
+		throw new Error(`dsh-npm-registries: port 必须是 1-65535 的整数（收到 ${String(port)}）`)
+	}
+
+	const priority = readConfigValue(config.priority) ?? DEFAULT_PRIORITY
+	if (priority !== 'custom' && priority !== 'official') {
+		throw new Error(`dsh-npm-registries: priority 只能是 custom 或 official（收到 ${String(priority)}）`)
+	}
+
+	const normalizeRegistry = (url, field) => {
+		if (typeof url !== 'string' || !REGISTRY_URL.test(url)) {
+			throw new Error(`dsh-npm-registries: ${field} 不是 http(s) URL：${String(url)}`)
+		}
+		return url.endsWith('/') ? url : `${url}/`
+	}
+
+	const rawCustom = readConfigValue(config.customRegistries) ?? [GITEA_NPM_REGISTRY]
+	if (!Array.isArray(rawCustom)) {
+		throw new Error('dsh-npm-registries: customRegistries 必须是数组')
+	}
+	const customRegistries = rawCustom.map((url, index) => normalizeRegistry(url, `customRegistries[${index}]`))
+
+	const officialRegistry = normalizeRegistry(
+		readConfigValue(config.officialRegistry) ?? DEFAULT_REGISTRY,
+		'officialRegistry',
+	)
+
+	const matchSource = readConfigValue(config.match) ?? DEFAULT_MATCH
+	if (typeof matchSource !== 'string' || matchSource.length === 0) {
+		throw new Error('dsh-npm-registries: match 必须是非空正则字符串')
+	}
+	let match
+	try {
+		match = new RegExp(matchSource)
+	} catch (error) {
+		throw new Error(`dsh-npm-registries: 无效的 match 正则 ${JSON.stringify(matchSource)}：${error.message}`)
+	}
+
+	const enrich = readConfigValue(config.enrich) ?? true
+	if (typeof enrich !== 'boolean') {
+		throw new Error('dsh-npm-registries: enrich 必须是布尔值')
+	}
+
+	const authTokenEnv = readConfigValue(config.authTokenEnv) ?? 'GITEA_TOKEN'
+	if (typeof authTokenEnv !== 'string') {
+		throw new Error('dsh-npm-registries: authTokenEnv 必须是字符串')
+	}
+	const authTokenFile = readConfigValue(config.authTokenFile) ?? ''
+	if (typeof authTokenFile !== 'string') {
+		throw new Error('dsh-npm-registries: authTokenFile 必须是字符串')
+	}
+
+	return {
+		port,
+		priority,
+		customRegistries,
+		officialRegistry,
+		match,
+		matchSource,
+		enrich,
+		authTokenEnv,
+		authTokenFile,
+	}
+}
+
+/**
+ * 为包名计算要依次询问的注册表地址。
+ *
+ * - 包名不匹配 match：只问 npm 官方源（自定义源只服务显式声明的包）。
+ * - priority = custom：自定义源按顺序在前，官方源兜底。
+ * - priority = official：官方源在前，官方源 404 时再问自定义源。
+ *
+ * 返回结果已去重。
  * @param {string} packageName
  * @param {ProxySettings} settings
  * @returns {string[]}
  */
 export function routesFor(packageName, settings) {
-	const registries = settings.routes
-		.filter((route) => route.pattern.test(packageName))
-		.map((route) => route.registry)
-	registries.push(settings.fallbackRegistry)
-	return [...new Set(registries)]
+	const official = settings.officialRegistry
+	const custom = settings.customRegistries.filter((registry) => registry !== official)
+	const matched = settings.match.test(packageName)
+	const ordered = !matched
+		? [official]
+		: settings.priority === 'official'
+			? [official, ...custom]
+			: [...custom, official]
+	return [...new Set(ordered)]
 }
 
 /**
@@ -216,8 +259,10 @@ async function handleRequest(request, response, settings, log, loadDsh) {
 			continue
 		}
 
-		const route = settings.routes.find((item) => item.registry === registry && item.pattern.test(packageName))
-		const enrich = method === 'GET' && route?.enrich !== false
+		// 只有自定义源需要补全 dsh 元数据；npm 官方源的 packument 自带完整 manifest。
+		const enrich = method === 'GET' && settings.enrich
+			&& registry !== settings.officialRegistry
+			&& settings.customRegistries.includes(registry)
 		if (enrich && (upstream.headers.get('content-type') ?? '').includes('json')) {
 			const text = await upstream.text()
 			let enriched = text
@@ -483,7 +528,23 @@ function isObject(value) {
  */
 export function apply(ctx, config = {}) {
 	const settings = normalizeConfig(config)
+	if (config.routes !== undefined) {
+		ctx.logger?.warn?.('dsh-npm-registries: routes 已在 0.5.0 移除，请改用 customRegistries / match / priority')
+	}
+	// 自带配置页，关掉未来客户端可能生成的 schema 自动表单，避免同一个插件出现两套 UI。
+	ctx.inject(['settings'], (child) => {
+		child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+	})
 	const server = createRegistryProxyServer(settings, { log: (message) => ctx.logger?.warn?.(message) })
+
+	// 设置页保存的是 volatile 字段：不重启插件，原地刷新代理读取的路由设置。
+	ctx.on('loader/volatile-update', () => {
+		try {
+			Object.assign(settings, normalizeConfig(config))
+		} catch (error) {
+			ctx.logger?.warn?.(`dsh-npm-registries: 配置更新未生效：${error.message}`)
+		}
+	})
 
 	ctx.effect(() => {
 		server.listen(settings.port, '127.0.0.1', () => {
