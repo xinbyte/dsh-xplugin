@@ -20,7 +20,7 @@ Gitea 内网源的发布流程见根目录 README 的「源码构建」一节；
 | `dsh-content-guard` | 0.5.0 | 未占用（404） |
 | `dsh-ssh-key-guard` | 0.5.0 | 未占用（404） |
 | `dsh-terminal-appearance` | 0.1.2 | 未占用（404） |
-| `dsh-npm-registries` | 0.5.0 | 未占用（404） |
+| `dsh-npm-registries` | 0.5.1 | 未占用（404） |
 
 四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和

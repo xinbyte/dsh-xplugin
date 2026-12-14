@@ -426,7 +426,18 @@ globalThis.window = {
 		load: ({ factory }) => {
 			client = factory((id) => {
 				if (id === 'react') return { createElement: () => null, useId: () => 'test-id' }
-				return { SettingsForm: () => null, SettingsFormModel: class {}, Switch: () => null }
+				return {
+					SettingsForm: () => null,
+					Switch: () => null,
+					SettingsFormModel: class {
+						constructor(scope, specs) { this.scope = scope; this.specs = specs }
+						bind(project) { return { getSnapshot: project, subscribe: () => () => {} } }
+						shell() { return { available: true, writable: true, dirty: false, invalid: false, saving: false, failed: false } }
+						field() { return { text: '', overridden: false, invalid: false } }
+						actions() { return { edit() {}, resetField() {}, save() {}, discard() {} } }
+						dispose() {}
+					},
+				}
 			})
 		},
 	},
@@ -456,5 +467,36 @@ assert.equal(specs.priority.parse('latest'), undefined)
 assert.equal(specs.customRegistries.format(['https://a.example/']), 'https://a.example/')
 assert.deepEqual(specs.enrich.parse('false'), { kind: 'set', value: false })
 assert.equal(specs.enrich.parse('yes'), undefined)
+
+// --- 客户端注册的两个配置入口 -------------------------------------------
+
+const registered = []
+const fakeCtx = {
+	effect: (fn) => fn(),
+	locale: { register() {} },
+	configForms: {
+		get: (ns) => ({
+			getSnapshot: () => ({ status: 'ready', writable: true, value: {} }),
+			subscribe: () => () => {},
+			mutate: async () => true,
+		}),
+	},
+	slots: {
+		inject: (_name, callback) => callback(),
+		register: (options, component) => {
+			assert.equal(typeof component, 'function')
+			registered.push(options)
+			return () => {}
+		},
+	},
+}
+client.apply(fakeCtx)
+assert.deepEqual(
+	registered.map((options) => options.name).sort(),
+	['plugins.bundle.config', 'plugins.row.config'],
+	'应同时注册包详情页与行详情页的配置入口',
+)
+assert.equal(registered.find((options) => options.name === 'plugins.bundle.config').key, 'dsh-npm-registries')
+assert.equal(registered.find((options) => options.name === 'plugins.row.config').key, 'dsh-npm-registries#npm-registries')
 
 console.log('dsh-npm-registries: ok')
