@@ -200,6 +200,7 @@ SSH 密钥安全规则文件当前不可读（\`${settings.rulesPath}\`）。在
 
 - 禁止读取 \`~/.ssh\` 下的任何文件，禁止把密钥内容写入任何位置；
 - 除 ${formatCommands(live.commands)} 访问「授权主机」表中的别名外，禁止任何远程访问${flagNote}；无法确认别名时停止；${agentNote}
+- 用户明确、具体授权时，可按 R2 例外使用 HTTP access key / API token 访问指定服务；不得读取/传递 \`~/.ssh\`、私钥或证书，不得把私钥当作 HTTP 凭据；\`ssh\` / \`scp\` / \`sftp\` 的授权主机与 \`-F\` 限制不变。
 - 停止并向用户报告「SSH 安全规则文件缺失」。
 `
 }

@@ -123,6 +123,12 @@ for (const needle of [
 	'`ssh <别名> <远程命令>`',
 	'`scp <本地路径> <别名>:<远程路径>`',
 	'除上面列出的命令外',
+	'用户明确授权的 HTTP 访问',
+	'HTTP access key / API token',
+	'不构成对其他主机、接口或操作的通用放行',
+	'不得把私钥内容当作 HTTP 凭据',
+	'HTTP 授权不得用于执行远程 shell',
+	'用户已明确、具体授权的 HTTP 访问除外',
 	'`-F`（以及其它指定配置文件/身份文件的参数）一律禁止',
 	'R3 禁止篡改',
 	'R4 越界即停',
@@ -131,7 +137,7 @@ for (const needle of [
 	assert.ok(defaultText.includes(needle), `默认规则文本缺少：${needle}`)
 }
 assertReplaced(defaultText, '默认规则文本')
-assert.ok(!defaultText.includes('sftp'), '默认配置不应出现 sftp')
+assert.ok(!defaultText.includes('`sftp <别名>`'), '默认配置不应出现 sftp 命令示例')
 assert.ok(!defaultText.includes('-F /'), '默认配置不应给出任何固定的 -F 路径')
 assert.ok(!defaultText.includes('SSH_AUTH_SOCK'), '未配置 -F 时不应注入 ssh-agent 提醒')
 assert.ok(!defaultText.includes('ssh-agent'), '未配置 -F 时不应提到 ssh-agent')
@@ -204,7 +210,7 @@ commandsRef.set(['ssh'])
 flagRef.set('')
 const shrunkText = liveRun.render()
 assert.ok(shrunkText.includes('R2 只允许通过 `ssh` 使用密钥'), 'volatile 再次更新应实时生效')
-assert.ok(!shrunkText.includes('scp'), '收窄后的命令集不应再出现 scp')
+assert.ok(!shrunkText.includes('`scp <别名>`'), '收窄后的命令集不应再给出 scp 命令示例')
 assert.ok(shrunkText.includes('`-F`（以及其它指定配置文件/身份文件的参数）一律禁止'), '清空 -F 后应恢复禁止')
 assert.ok(!shrunkText.includes('SSH_AUTH_SOCK'), '清空 -F 后不应再注入 ssh-agent 提醒')
 
@@ -255,6 +261,7 @@ assert.ok(fallbackText.includes('fail-safe'), '规则文件缺失时应回退到
 assert.ok(fallbackText.includes('禁止读取'), 'fail-safe 文本必须保持限制性')
 assert.ok(fallbackText.includes('`ssh` / `scp`'), 'fail-safe 文本应沿用配置的命令集合')
 assert.ok(fallbackText.includes('`-F` 一律禁止'), '默认配置下 fail-safe 文本应禁止 -F')
+assert.ok(fallbackText.includes('HTTP access key / API token'), 'fail-safe 文本应保留用户授权 HTTP 访问的例外')
 assertReplaced(fallbackText, 'fail-safe 文本')
 
 const fallbackFlagRun = capture({

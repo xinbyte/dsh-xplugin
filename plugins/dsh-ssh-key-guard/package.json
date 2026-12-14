@@ -1,6 +1,6 @@
 {
   "name": "dsh-ssh-key-guard",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "向系统提示词注入 SSH 密钥安全规则，并注册扫描 ssh-agent socket 的 skill。",
   "keywords": [
     "dsh",
