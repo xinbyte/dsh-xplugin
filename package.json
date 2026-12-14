@@ -13,7 +13,9 @@
     "test:e2e": "node scripts/build.mjs --test --e2e",
     "clean": "node scripts/build.mjs --clean",
     "packages:publish": "node scripts/publish-packages.mjs",
-    "packages:dry-run": "node scripts/publish-packages.mjs --dry-run"
+    "packages:dry-run": "node scripts/publish-packages.mjs --dry-run",
+    "packages:publish:npm": "node scripts/publish-npmjs.mjs",
+    "packages:dry-run:npm": "node scripts/publish-npmjs.mjs --dry-run"
   },
   "license": "MIT"
 }

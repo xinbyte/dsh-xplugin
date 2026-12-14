@@ -12,6 +12,9 @@
 # 注意 1：patch 会整体替换目标行的 config；这里保留 npm 官方源与 npmmirror
 # 作为代理不可达时的回退源。
 # 注意 2：registry 里的端口必须与插件配置里的 port 一致（默认 4781）。
+# 注意 3：自定义源地址、npm 官方优先 / 自定义优先、适用包名（match）都可以在
+# 插件页的「配置」里改（volatile 字段，保存后立即生效），也可以直接写在 profile
+# 的 cordis.patch.yml 里。
 - insert:
     - id: npm-registries
       name: dsh-npm-registries
