@@ -20,9 +20,8 @@ Gitea 内网源的发布流程见根目录 README 的「源码构建」一节；
 | `dsh-content-guard` | 0.5.1 | 未占用（404） |
 | `dsh-ssh-key-guard` | 0.5.1 | 未占用（404） |
 | `dsh-terminal-appearance` | 0.1.2 | 未占用（404） |
-| `dsh-npm-registries` | 0.5.2 | 未占用（404） |
 
-四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
+三个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
 `keywords`，`--dry-run` 全绿。
 
@@ -104,7 +103,7 @@ npm view dsh-content-guard@0.5.1 dsh --json --registry https://registry.npmjs.or
 
 - 包页面：<https://www.npmjs.com/package/dsh-content-guard>
 - npm 官方源会把完整 `package.json`（含自定义 `dsh` 字段）放进 packument，
-  所以**不需要** `dsh-npm-registries` 的元数据补全代理，更新检查也能正常工作。
+  所以注册表安装的插件可以直接参与更新检查。
 
 ## 5. 用户怎么装
 
@@ -116,30 +115,14 @@ dsh plugin --profile web add dsh-content-guard@0.5.1
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名。
 
-## 6. 与 Gitea / dsh-npm-registries 的关系（重要）
-
-`dsh-npm-registries` 0.5.0 的默认 `match` 仍覆盖这些 `dsh-*` 包名，且默认
-**自定义源（Gitea）优先**。一旦公网用户装了该插件，这些名字就会被 Gitea 的
-影子包盖住：轻则装到旧版本，重则在 Gitea 不可达时直接失败。
-
-0.5.0 起可以在插件页直接改「优先级 / 自定义源 / 匹配规则」，公开发布到 npm
-官方源之后需要二选一：
-
-- 在插件页把优先级改成「npm 官方源优先」，或清空自定义源、把 `match` 缩到
-  只覆盖确实在自建源的包；或
-- 明确把它定位成内网用户专用插件，公网 README 里不要推荐安装。
-
-另外，内网 Gitea 上已发布的同版本包不要删除，否则 `dsh-npm-registries` 的
-lockfile 校验会失败（见该插件 README）。
-
-## 7. 版本、撤回与废弃
+## 6. 版本、撤回与废弃
 
 - 覆盖发布：不行。只能 bump `version` 重新发。
 - 72 小时内、且没有其它包依赖该版本时，可以 `npm unpublish <包名>@<版本>`；
   超过时限或在被依赖时，应改用 `npm deprecate <包名>@<版本> "原因"`，再发新版本。
 - 删掉整个包会破坏已安装用户，不要用 `npm unpublish <包名> --force` 做“回滚”。
 
-## 8. 可选：CI 自动发布
+## 7. 可选：CI 自动发布
 
 npm 现在的主推方案是 **Trusted publishing**（OIDC，无长期令牌）：在 npm 包的
 设置页（或 `npm trust`）把包与仓库 / workflow 绑定，CI 里用 `id-token: write`
@@ -169,12 +152,11 @@ steps:
 
 Trusted publishing 时不要给脚本传 `NPM_TOKEN`，npm 会用 OIDC 换短时凭据。
 
-## 9. 发布清单
+## 8. 发布清单
 
-- [ ] 四个包的 `version` 已 bump，README 版本表同步
+- [ ] 三个包的 `version` 已 bump，README 版本表同步
 - [ ] `npm run build` 通过，`dist/manifest.json` 与源码版本一致
 - [ ] `node scripts/publish-npmjs.mjs --dry-run` 全绿
 - [ ] 工作区无未提交改动（`git status`）
 - [ ] 已 `npm login`（2 小时会话内）或准备好 bypass-2FA token
 - [ ] 发布后 `npm view` 能查到版本与 `dsh` 字段
-- [ ] 需要时在 `dsh-npm-registries` 插件页调整优先级 / 自定义源 / `match`
