@@ -12,7 +12,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 ## 安装
 
 插件有两条在线发布通道：npm 官方源（`registry.npmjs.org`，首次发布说明见
-[docs/npm-publish.md](docs/npm-publish.md)）与内网 Gitea（<https://git.xinb.cc/xinb/-/packages>，Generic + npm）。
+[docs/npm-publish.md](docs/npm-publish.md)）与内网 Gitea（<https://git.ixinb.com/xinb/-/packages>，Generic + npm）。
 在 npm 官方源完成首发之前，请使用下面的内网 Gitea 或直接 URL 安装。
 
 ### npm 官方源（公网，默认源；首发后可用）
@@ -30,11 +30,15 @@ dsh plugin --profile web add dsh-content-guard@0.5.1 dsh-gitea-cli@0.1.0 dsh-ssh
 在 DSH 侧边栏「插件」→「添加插件」→「安装第三方插件」填下载 URL；或宿主停止时：
 
 ```bash
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-content-guard/0.5.1/dsh-content-guard-0.5.1.tgz
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-gitea-cli/0.1.0/dsh-gitea-cli-0.1.0.tgz
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.5.1/dsh-ssh-key-guard-0.5.1.tgz
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-terminal-appearance/0.1.2/dsh-terminal-appearance-0.1.2.tgz
+dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-content-guard/0.5.1/dsh-content-guard-0.5.1.tgz
+dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-gitea-cli/0.1.0/dsh-gitea-cli-0.1.0.tgz
+dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-ssh-key-guard/0.5.1/dsh-ssh-key-guard-0.5.1.tgz
+dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-terminal-appearance/0.1.2/dsh-terminal-appearance-0.1.2.tgz
 ```
+
+安装 `dsh-gitea-cli` 后，DSH 会注册官方 `gt` skill；首次使用需要先登录 Gitea，或设置
+`GITEA_TOKEN` 与 `GITEA_CLI_HOST`。登录和用法见
+[plugins/dsh-gitea-cli/README.md](plugins/dsh-gitea-cli/README.md)。
 
 ## 更新
 
