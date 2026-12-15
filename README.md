@@ -4,10 +4,10 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 
 | 插件 | 版本 | 功能 |
 |---|---|---|
-| dsh-content-guard | 0.5.0 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
+| dsh-content-guard | 0.5.1 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
 | dsh-ssh-key-guard | 0.5.1 | 向系统提示词注入 SSH 密钥安全规则；启用时注册 ssh-agent-discovery skill，扫描运行中的 ssh-agent 并提取 socket（配置 -F 后提醒使用） |
 | dsh-terminal-appearance | 0.1.2 | 右侧终端 Nerd Font 图标与配色方案 |
-| dsh-npm-registries | 0.5.1 | 为插件管理器提供第三方 npm 注册表支持：本地聚合代理，源地址与「官方优先 / 自定义优先」可在插件页配置，并补全 Gitea packument 缺失的 dsh 元数据 |
+| dsh-npm-registries | 0.5.2 | 为插件管理器提供第三方 npm 注册表支持：本地聚合代理，源地址与「官方优先 / 自定义优先」可在插件页配置，并补全 Gitea packument 缺失的 dsh 元数据 |
 
 ## 安装
 
@@ -18,7 +18,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 ### npm 官方源（公网，默认源；首发后可用）
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.1 dsh-terminal-appearance@0.1.2
+dsh plugin --profile web add dsh-content-guard@0.5.1 dsh-ssh-key-guard@0.5.1 dsh-terminal-appearance@0.1.2
 ```
 
 - 包名不带 scope，与 Gitea 上的包名一致；npm 官方源是 DSH 的默认注册表，
@@ -33,8 +33,8 @@ dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.1 dsh
 先装注册表代理插件，再把其它插件按包名从 Gitea npm 安装：
 
 ```bash
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-npm-registries/0.5.1/dsh-npm-registries-0.5.1.tgz
-dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.1 dsh-terminal-appearance@0.1.2
+dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-npm-registries/0.5.2/dsh-npm-registries-0.5.2.tgz
+dsh plugin --profile web add dsh-content-guard@0.5.1 dsh-ssh-key-guard@0.5.1 dsh-terminal-appearance@0.1.2
 ```
 
 - Gitea npm 包名**不带 scope**（是 `dsh-content-guard`，不是 `@xinb/dsh-content-guard`）。
@@ -46,7 +46,7 @@ dsh plugin --profile web add dsh-content-guard@0.5.0 dsh-ssh-key-guard@0.5.1 dsh
 在 DSH 侧边栏「插件」→「添加插件」→「安装第三方插件」填下载 URL；或宿主停止时：
 
 ```bash
-dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-content-guard/0.5.0/dsh-content-guard-0.5.0.tgz
+dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-content-guard/0.5.1/dsh-content-guard-0.5.1.tgz
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-ssh-key-guard/0.5.1/dsh-ssh-key-guard-0.5.1.tgz
 dsh plugin --profile web add https://git.xinb.cc/api/packages/xinb/generic/dsh-terminal-appearance/0.1.2/dsh-terminal-appearance-0.1.2.tgz
 ```
