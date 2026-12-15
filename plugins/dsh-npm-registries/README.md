@@ -113,7 +113,7 @@ npm 官方源的 packument 自带完整 manifest，不补全。
 
 ```bash
 # 宿主停止时，或通过 Web 插件页安装
-dsh plugin --profile web add dsh-content-guard@0.5.0
+dsh plugin --profile web add dsh-content-guard@0.5.1
 ```
 
 随后打开插件页即可看到注册表安装的插件「可更新」，点「更新到 x.y.z」执行
