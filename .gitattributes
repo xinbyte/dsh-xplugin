@@ -2,3 +2,4 @@
 
 *.ttf binary
 *.tgz binary
+plugins/dsh-gitea-cli/bin/gt binary

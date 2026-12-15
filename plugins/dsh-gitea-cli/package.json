@@ -1,0 +1,51 @@
+{
+  "name": "dsh-gitea-cli",
+  "version": "0.1.0",
+  "description": "注入官方 gitea-cli 的 gt Skill（含 references），并在包内附带 gt 2.1.0 二进制（Linux amd64），无需另行安装。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "gitea",
+    "gitea-cli",
+    "gt",
+    "skill"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "scripts": {
+    "test": "node test/verify.mjs"
+  },
+  "files": [
+    "lib",
+    "bin/gt",
+    "bin/gt-version.json",
+    "skills",
+    "assets",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "dsh": "^0.3.0-rc.2"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.2"
+  },
+  "license": "MIT"
+}
