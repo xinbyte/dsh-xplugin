@@ -1,0 +1,16 @@
+{
+  "repository": "https://gitea.com/gitea/cli",
+  "tag": "v2.1.0",
+  "path": "skills/gt",
+  "license": "MIT",
+  "files": {
+    "SKILL.md": "f07d43c190611f079d907ace779c07b4ac65767a94ea36bb6b63fd3bfbb8833d",
+    "references/api.md": "934e18fe0c4244c233e71c26d650914631b5bc4ee0b7c08806f1a063e6d4b360",
+    "references/automation.md": "2919b0f2c583a99427a76517970d13b59f01f73a903e6bfc2d66b2cfdd8e77b6",
+    "references/monitoring.md": "900fce7af059558ce20ec9d8bfee0a9f7871298bc99cbcac3bf5076808d32882",
+    "references/resources.md": "319c2d954ae774c87228a89cd58d0eb850ee7e046690e8fdfc9d9f0021d68889",
+    "references/search.md": "550a28c440347c0027ed489256bd1cc423dabee16023e4f1c0438fe31eae374c",
+    "references/workflow-authoring.md": "12aaa2010b883ebdd9ce2df6c8d323b785319dfb6697c5d79fd0625dcf2e9f65"
+  },
+  "modifications": "At runtime the plugin strips the YAML frontmatter and prepends skills/PLUGIN.md with bundled-binary PATH guidance. The official body and reference files are unchanged."
+}

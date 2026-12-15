@@ -1,0 +1,3 @@
+- insert:
+    - id: gitea-cli
+      name: dsh-gitea-cli

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Gitea CLI">
+  <title>Gitea CLI</title>
+  <desc>Terminal prompt with a commit node</desc>
+  <defs>
+    <linearGradient id="gt-terminal-frame" x1="4" y1="6" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#58ad45"/>
+      <stop offset="1" stop-color="#2c7a37"/>
+    </linearGradient>
+  </defs>
+  <rect x="3.5" y="6.5" width="29" height="23" rx="6" fill="none" stroke="url(#gt-terminal-frame)" stroke-width="2.4"/>
+  <path d="M10 14.5 14.5 18.5 10 22.5" fill="none" stroke="#69bd55" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18 22.5h7.5" fill="none" stroke="#a9dd99" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M17 13.5h5" fill="none" stroke="#8fd17d" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="24" cy="13.5" r="1.9" fill="#8fd17d"/>
+</svg>

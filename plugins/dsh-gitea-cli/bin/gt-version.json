@@ -1,0 +1,10 @@
+{
+  "name": "gt",
+  "version": "2.1.0",
+  "platform": "linux-amd64",
+  "source": "https://gitea.com/gitea/cli/releases/tag/v2.1.0",
+  "download": "https://dl.gitea.com/gitea-cli/2.1.0/gitea-cli-2.1.0-linux-amd64",
+  "sha256": "9213ab0a6b955f92e8e5e6cbcff811c58d53762cac96e7a84c79061deb0c010d",
+  "license": "MIT",
+  "licenseFile": "assets/LICENSE-gitea-cli.txt"
+}
