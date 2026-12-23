@@ -52,6 +52,90 @@ const REGEX = {
 
 const TEXT_SCAN_LIMIT = 2 * 1024 * 1024;
 
+const MAX_USER_PATTERN_LENGTH = 512;
+
+/**
+ * 保守判断一个用户正则是否含“被量词修饰的分组内部还有量词”的嵌套结构。
+ * 用括号深度扫描代替单层正则，避免 ((a+))+ / (?:((a+)))+ 这类多一层括号绕过。
+ */
+function hasNestedQuantifier(source) {
+  const readQuantifier = (index) => {
+    const char = source[index];
+    if (char === '*' || char === '+' || char === '?') return index + 1;
+    if (char === '{') {
+      const match = /^\{\d+(?:,\d*)?\}/.exec(source.slice(index));
+      if (match !== null) return index + match[0].length;
+    }
+    return -1;
+  };
+  const stack = [{ containsQuantifier: false }];
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === '\\') {
+      index += 2;
+      continue;
+    }
+    if (char === '[') {
+      index += 1;
+      if (source[index] === '^') index += 1;
+      if (source[index] === ']') index += 1;
+      while (index < source.length) {
+        if (source[index] === '\\') {
+          index += 2;
+          continue;
+        }
+        if (source[index] === ']') {
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (char === '(') {
+      let next = index + 1;
+      if (source[next] === '?') {
+        const kind = source[next + 1];
+        if (kind === ':' || kind === '=' || kind === '!') next += 2;
+        else if (kind === '<') {
+          const after = source[next + 2];
+          if (after === '=' || after === '!') next += 3;
+          else {
+            const close = source.indexOf('>', next + 2);
+            next = close === -1 ? source.length : close + 1;
+          }
+        } else next += 1;
+      }
+      stack.push({ containsQuantifier: false });
+      index = next;
+      continue;
+    }
+    if (char === ')') {
+      const frame = stack.pop() ?? { containsQuantifier: false };
+      index += 1;
+      const end = readQuantifier(index);
+      if (end !== -1) {
+        if (frame.containsQuantifier) return true;
+        index = end;
+        if (source[index] === '?') index += 1;
+        if (stack.length > 0) stack[stack.length - 1].containsQuantifier = true;
+      }
+      if (frame.containsQuantifier && stack.length > 0) stack[stack.length - 1].containsQuantifier = true;
+      continue;
+    }
+    const end = readQuantifier(index);
+    if (end !== -1) {
+      if (stack.length > 0) stack[stack.length - 1].containsQuantifier = true;
+      index = end;
+      if (source[index] === '?') index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return false;
+}
+
 const REFERENCE_VALUE_REGEXPS = REFERENCE_VALUE_PATTERN_SOURCE.map((source) => new RegExp(source));
 
 const DEFAULT_ALLOWLIST_REGEXPS = DEFAULT_ALLOWLIST_PATTERN_SOURCE.map((source) => new RegExp(source, 'i'));
@@ -758,6 +842,16 @@ function compileUserRegex(source, where, flags) {
   if (typeof source !== 'string') {
     throw new TypeError(
       `dsh-content-guard: invalid regex in ${where}: expected string, got ${source === null ? 'null' : typeof source}`,
+    );
+  }
+  if (source.length > MAX_USER_PATTERN_LENGTH) {
+    throw new Error(
+      `dsh-content-guard: unsafe pattern in ${where}: length ${source.length} exceeds ${MAX_USER_PATTERN_LENGTH}`,
+    );
+  }
+  if (hasNestedQuantifier(source)) {
+    throw new Error(
+      `dsh-content-guard: unsafe pattern in ${where}: nested quantifiers may cause catastrophic backtracking`,
     );
   }
   try {

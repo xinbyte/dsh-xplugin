@@ -6,7 +6,6 @@ window.__ModuleLoader__.load({
 		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
 
 		const React = require('react')
-		const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
 		const h = React.createElement
 
 		const PACKAGE_ID = 'dsh-ssh-key-guard'
@@ -18,6 +17,11 @@ window.__ModuleLoader__.load({
 		const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
 		const FLAG_PATH_PATTERN = /^(?:\/[^\s~$`{}]*)$/
+
+		const FORCE_PATH_ID = 'ssh-key-guard-force-config-path'
+		const COMMANDS_LABEL_ID = 'ssh-key-guard-allowed-commands-label'
+		const COMMANDS_HINT_ID = 'ssh-key-guard-allowed-commands-hint'
+		const FLAG_MESSAGE_ID = `${FORCE_PATH_ID}-message`
 
 		const zh = {
 			title: 'SSH 密钥安全规则',
@@ -82,16 +86,6 @@ window.__ModuleLoader__.load({
 			return trimmed === '' || FLAG_PATH_PATTERN.test(trimmed)
 		}
 
-		function formLabels(t) {
-			return {
-				unavailable: t('unavailable'),
-				readOnly: t('readOnly'),
-				saveFailed: t('saveFailed'),
-				save: t('save'),
-				saving: t('saving'),
-			}
-		}
-
 		const FIELD_SPECS = [
 			{
 				field: 'allowedCommands',
@@ -115,69 +109,370 @@ window.__ModuleLoader__.load({
 			},
 		]
 
-		const styles = {
-			intro: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px', margin: '0 0 12px' },
-			field: { display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' },
-			label: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px', fontWeight: 500 },
-			checks: { display: 'flex', flexWrap: 'wrap', gap: '8px 16px' },
-			check: { display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', cursor: 'pointer' },
-			hint: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px', lineHeight: '18px', margin: 0 },
+		/**
+		 * Minimal snapshot source understood by the slot renderer's selector hooks:
+		 * a stable snapshot plus change listeners. The form model publishes through
+		 * it whenever the Host snapshot or a staged draft moves.
+		 */
+		function createSnapshotStore(initial) {
+			let snapshot = initial
+			const listeners = new Set()
+			return {
+				getSnapshot: () => snapshot,
+				subscribe(listener) {
+					listeners.add(listener)
+					return () => { listeners.delete(listener) }
+				},
+				set(next) {
+					if (Object.is(next, snapshot)) return
+					snapshot = next
+					for (const listener of [...listeners]) listener()
+				},
+			}
 		}
 
+		/**
+		 * Self-owned staged form model for the two configuration fields.
+		 *
+		 * A save is one revision-fenced `scope.mutate(ops, revision)` call built
+		 * from the staged edits. The revision is the snapshot the first draft was
+		 * staged against (`baseline`), not whatever the Host may have published
+		 * since, so a concurrent write is reported as a failed save instead of
+		 * being silently overwritten. Successful saves clear the drafts; a refused
+		 * or rejected save keeps them so the user can correct or retry.
+		 */
+		class ConfigFormModel {
+			constructor(scope, specs) {
+				this.scope = scope
+				this.specs = new Map(specs.map((spec) => [spec.field, spec]))
+				this.staged = new Map()
+				this.listeners = new Set()
+				this.baseline = undefined
+				this.saving = false
+				this.failed = false
+				this.unsubscribe = scope.subscribe(() => { this.publish() })
+			}
+
+			bind(project) {
+				const store = createSnapshotStore(project())
+				this.listeners.add(() => { store.set(project()) })
+				return store
+			}
+
+			shell() {
+				const snapshot = this.scope.getSnapshot()
+				const plan = this.plan()
+				return {
+					available: snapshot.status === 'ready',
+					writable: snapshot.writable,
+					dirty: plan.length > 0,
+					invalid: plan.some((item) => item.op === undefined),
+					saving: this.saving,
+					failed: this.failed,
+				}
+			}
+
+			field(field) {
+				const spec = this.spec(field)
+				const staged = this.staged.get(field)
+				if (staged === undefined) {
+					return { text: spec.format(this.sectionValue(field)), overridden: this.stored(field), invalid: false }
+				}
+				const write = staged.clear ? { kind: 'clear' } : spec.parse(staged.text)
+				return {
+					text: staged.text,
+					overridden: write?.kind === 'set',
+					invalid: write === undefined,
+				}
+			}
+
+			actions() {
+				return {
+					edit: (field, text) => { this.stage(field, { text, clear: false }) },
+					resetField: (field) => {
+						this.stage(field, { text: this.spec(field).format(this.baseValue(field)), clear: true })
+					},
+					// Returns the settlement promise so a caller can await a save;
+					// the slot component ignores the return value.
+					save: () => this.save(),
+					discard: () => {
+						if (this.staged.size === 0 && !this.failed) return
+						this.staged.clear()
+						this.baseline = undefined
+						this.failed = false
+						this.publish()
+					},
+				}
+			}
+
+			async save() {
+				const plan = this.plan()
+				if (
+					!plan.length ||
+					this.saving ||
+					!this.scope.getSnapshot().writable ||
+					plan.some((item) => item.op === undefined)
+				) return
+				this.saving = true
+				this.failed = false
+				this.publish()
+				try {
+					const ops = plan.flatMap((item) => (item.op === undefined ? [] : [item.op]))
+					const landed = !ops.length || await this.scope.mutate(ops, this.baseline?.revision)
+					if (!landed) {
+						this.failed = true
+						return
+					}
+					this.staged.clear()
+					this.baseline = undefined
+					this.failed = false
+				} catch (_error) {
+					this.failed = true
+				} finally {
+					this.saving = false
+					this.publish()
+				}
+			}
+
+			dispose() {
+				this.unsubscribe()
+				this.listeners.clear()
+			}
+
+			plan() {
+				const plan = []
+				for (const [field, staged] of this.staged) {
+					const spec = this.spec(field)
+					if (staged.clear) {
+						if (this.stored(field)) plan.push({ field, op: { op: 'unset', path: [field] } })
+						continue
+					}
+					if (staged.text === spec.format(this.sectionValue(field))) continue
+					const write = spec.parse(staged.text)
+					if (write === undefined) plan.push({ field })
+					else if (write.kind === 'clear') plan.push({ field, op: { op: 'unset', path: [field] } })
+					else plan.push({ field, op: { op: 'set', path: [field], value: write.value } })
+				}
+				return plan
+			}
+
+			stage(field, edit) {
+				this.baseline ??= this.scope.getSnapshot()
+				this.staged.set(field, edit)
+				this.failed = false
+				this.publish()
+			}
+
+			spec(field) {
+				const spec = this.specs.get(field)
+				if (spec === undefined) throw new Error(`plugin card has no field ${field}`)
+				return spec
+			}
+
+			sectionValue(field) {
+				return (this.scope.getSnapshot().value)?.[field]
+			}
+
+			baseValue(field) {
+				return (this.scope.getSnapshot().base)?.[field]
+			}
+
+			userLayer() {
+				return this.scope.getSnapshot().user
+			}
+
+			stored(field) {
+				const user = this.userLayer()
+				return user !== undefined && user !== null && Object.hasOwn(user, field)
+			}
+
+			publish() {
+				for (const listener of this.listeners) listener()
+			}
+		}
+
+		// Copied from the Host settings controls' published styles, renamed under
+		// this plugin's prefix and using only `--dsw-alias-*` theme tokens so the
+		// page follows light/dark themes and spacing changes with the Host.
+		const STYLES = `
+.ssh-key-guard-form { display: flex; flex-direction: column; }
+.ssh-key-guard-readonly, .ssh-key-guard-unavailable { margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+.ssh-key-guard-intro { margin: 0 0 12px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.ssh-key-guard-field { display: flex; flex-direction: column; gap: 6px; }
+.ssh-key-guard-commands-field { margin-bottom: 14px; }
+.ssh-key-guard-flag-field { padding: 12px 0; }
+.ssh-key-guard-head { display: flex; align-items: center; gap: 8px; }
+.ssh-key-guard-label-group { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.ssh-key-guard-label-group > .ssh-key-guard-label { flex: 0 1 auto; }
+.ssh-key-guard-label { flex: 1; min-width: 0; color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 500; line-height: 1.5; }
+.ssh-key-guard-badges { display: inline-flex; align-items: center; gap: 8px; }
+.ssh-key-guard-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
+.ssh-key-guard-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.ssh-key-guard-check { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.5; cursor: pointer; }
+.ssh-key-guard-check:has(input:disabled) { cursor: default; }
+.ssh-key-guard-check input:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.ssh-key-guard-reset { border: none; background: none; padding: 0; font: inherit; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.ssh-key-guard-reset:disabled { cursor: default; }
+.ssh-key-guard-reset:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+@media (hover: hover) { .ssh-key-guard-reset:hover:not(:disabled) { color: var(--dsw-alias-label-primary); } }
+.ssh-key-guard-input { box-sizing: border-box; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 12px; background: var(--dsw-alias-bg-layer-3); font: inherit; font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-primary); }
+.ssh-key-guard-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
+.ssh-key-guard-input:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
+.ssh-key-guard-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }
+.ssh-key-guard-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+.ssh-key-guard-invalid { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-state-error-primary); }
+.ssh-key-guard-footer { display: flex; align-items: center; gap: 8px; padding-top: 16px; }
+.ssh-key-guard-failed { flex: 1; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-error, var(--dsw-alias-state-error-primary)); }
+.ssh-key-guard-save { appearance: none; border: 1px solid transparent; border-radius: 12px; padding: 5px 14px; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-3); }
+.ssh-key-guard-save:disabled { opacity: 0.4; cursor: default; }
+.ssh-key-guard-save:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+`
+
+		/**
+		 * The plugin detail page's configuration form. It stages edits through the
+		 * injected form model and writes them only when Save is pressed; leaving the
+		 * page drops staged edits, matching the Host settings pages.
+		 */
 		function BundleConfig(props) {
 			const { t } = props
 			const state = props.useGuardConfig((snapshot) => snapshot)
-			const disabled = state.writable !== true
-			const selected = commandSet(state.allowedCommands.text)
+			const discard = React.useRef(props.discard)
+			discard.current = props.discard
+			React.useEffect(() => () => { discard.current?.() }, [])
 
-			return h(
-				primitives.SettingsForm,
-				{
-					state,
-					labels: formLabels(t),
-					onSave: props.save,
-					onDiscard: props.discard,
-					children: [
-						h('p', { key: 'intro', style: styles.intro }, t('intro')),
+			const children = [
+				h('style', { key: 'styles', dangerouslySetInnerHTML: { __html: STYLES } }),
+			]
+			if (!state.available) {
+				children.push(
+					h('p', { key: 'unavailable', className: 'ssh-key-guard-unavailable', role: 'status' }, t('unavailable')),
+				)
+			} else {
+				const disabled = state.writable !== true
+				const selected = commandSet(state.allowedCommands.text)
+				const flag = state.forceConfigPath
+				const flagMessage = flag.invalid ? t('invalidFlag') : t('flagHint')
+				const blocked = !state.dirty || state.invalid || state.saving || !state.writable
+
+				if (!state.writable) {
+					children.push(
+						h('p', { key: 'readonly', className: 'ssh-key-guard-readonly', role: 'status' }, t('readOnly')),
+					)
+				}
+				children.push(
+					h('p', { key: 'intro', className: 'ssh-key-guard-intro' }, t('intro')),
+					h(
+						'div',
+						{ key: 'commands', className: 'ssh-key-guard-field ssh-key-guard-commands-field' },
+						h('span', { className: 'ssh-key-guard-label', id: COMMANDS_LABEL_ID }, t('commandsLabel')),
 						h(
 							'div',
-							{ key: 'commands', style: styles.field },
-							h('span', { style: styles.label }, t('commandsLabel')),
-							h(
-								'div',
-								{ style: styles.checks },
-								SUPPORTED_COMMANDS.map((command) =>
-									h(
-										'label',
-										{ key: command, style: styles.check },
-										h('input', {
-											type: 'checkbox',
-											checked: selected.has(command),
-											disabled,
-											onChange: () => props.edit('allowedCommands', toggleCommand(state.allowedCommands.text, command)),
-										}),
-										t(`command_${command}`),
-									),
+							{
+								className: 'ssh-key-guard-checks',
+								role: 'group',
+								'aria-labelledby': COMMANDS_LABEL_ID,
+								'aria-describedby': COMMANDS_HINT_ID,
+							},
+							SUPPORTED_COMMANDS.map((command) =>
+								h(
+									'label',
+									{ key: command, className: 'ssh-key-guard-check' },
+									h('input', {
+										type: 'checkbox',
+										checked: selected.has(command),
+										disabled,
+										onChange: () => props.edit(
+											'allowedCommands',
+											toggleCommand(state.allowedCommands.text, command),
+										),
+									}),
+									t(`command_${command}`),
 								),
 							),
-							h('p', { style: styles.hint }, t('commandsHint')),
 						),
-						h(primitives.SettingsValueField, {
-							key: 'forceConfigPath',
-							id: 'ssh-key-guard-force-config-path',
-							label: t('flagLabel'),
-							hint: t('flagHint'),
+						h('p', { id: COMMANDS_HINT_ID, className: 'ssh-key-guard-hint' }, t('commandsHint')),
+					),
+					h(
+						'div',
+						{ key: 'flag', className: 'ssh-key-guard-field ssh-key-guard-flag-field' },
+						h(
+							'div',
+							{ className: 'ssh-key-guard-head' },
+							h(
+								'div',
+								{ className: 'ssh-key-guard-label-group' },
+								h(
+									'label',
+									{ className: 'ssh-key-guard-label', htmlFor: FORCE_PATH_ID },
+									t('flagLabel'),
+								),
+							),
+							flag.overridden
+								? h(
+									'span',
+									{ className: 'ssh-key-guard-badges' },
+									h('span', { className: 'ssh-key-guard-tag' }, t('overridden')),
+									h(
+										'button',
+										{
+											type: 'button',
+											className: 'ssh-key-guard-reset',
+											disabled,
+											onClick: () => props.resetField('forceConfigPath'),
+										},
+										t('reset'),
+									),
+								)
+								: null,
+						),
+						h('input', {
+							id: FORCE_PATH_ID,
+							className: 'ssh-key-guard-input',
+							type: 'text',
+							value: flag.text,
 							placeholder: t('flagPlaceholder'),
-							overriddenLabel: t('overridden'),
-							resetLabel: t('reset'),
-							invalidLabel: t('invalidFlag'),
 							disabled,
-							...state.forceConfigPath,
-							onEdit: (text) => props.edit('forceConfigPath', text),
-							onReset: () => props.resetField('forceConfigPath'),
+							'aria-invalid': flag.invalid ? true : undefined,
+							'aria-describedby': FLAG_MESSAGE_ID,
+							onChange: (event) => props.edit('forceConfigPath', event.target.value),
 						}),
-					],
+						h(
+							'p',
+							{
+								id: FLAG_MESSAGE_ID,
+								className: flag.invalid ? 'ssh-key-guard-invalid' : 'ssh-key-guard-hint',
+								role: flag.invalid ? 'alert' : undefined,
+							},
+							flagMessage,
+						),
+					),
+					h(
+						'div',
+						{ key: 'footer', className: 'ssh-key-guard-footer' },
+						state.failed
+							? h('p', { className: 'ssh-key-guard-failed', role: 'alert' }, t('saveFailed'))
+							: null,
+						h(
+							'button',
+							{
+								type: 'button',
+								className: 'ssh-key-guard-save',
+								disabled: blocked,
+								onClick: props.save,
+							},
+							state.saving ? t('saving') : t('save'),
+						),
+					),
+				)
+			}
+
+			return h(
+				'div',
+				{
+					className: 'ssh-key-guard-form',
+					'aria-busy': state.saving ? true : undefined,
 				},
+				children,
 			)
 		}
 
@@ -187,7 +482,7 @@ window.__ModuleLoader__.load({
 			const t = ctx.locale.bind(NS)
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ssh-key-guard: copy')
 
-			const form = new primitives.SettingsFormModel(ctx.configForms.get(ENTRY_ID), FIELD_SPECS)
+			const form = new ConfigFormModel(ctx.configForms.get(ENTRY_ID), FIELD_SPECS)
 			const store = form.bind(() => ({
 				...form.shell(),
 				forceConfigPath: form.field('forceConfigPath'),
@@ -226,7 +521,10 @@ window.__ModuleLoader__.load({
 			toggleCommand,
 			isValidFlagPath,
 			FIELD_SPECS,
+			ConfigFormModel,
+			createSnapshotStore,
 			BundleConfig,
+			STYLES,
 			zh,
 			en,
 		}

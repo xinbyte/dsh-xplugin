@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Terminal appearance">
+  <title>Terminal appearance</title>
+  <desc>Terminal window outline with a prompt and three palette dots</desc>
+  <defs>
+    <linearGradient id="dta_icon_frame" x1="5" y1="7" x2="31" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7aa8ff"/>
+      <stop offset="1" stop-color="#4470e0"/>
+    </linearGradient>
+  </defs>
+  <rect x="4.5" y="7" width="27" height="22" rx="5" fill="none" stroke="url(#dta_icon_frame)" stroke-width="2.2"/>
+  <path d="M10.5 13.5 14.5 17.5 10.5 21.5" fill="none" stroke="#6f9bff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M17.5 21.5h6.5" fill="none" stroke="#a9c6ff" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="24.5" cy="12.5" r="1.8" fill="#f2b84b"/>
+  <circle cx="20.5" cy="12.5" r="1.8" fill="#e87878"/>
+  <circle cx="16.5" cy="12.5" r="1.8" fill="#63c99a"/>
+</svg>

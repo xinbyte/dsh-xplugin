@@ -6,7 +6,6 @@ window.__ModuleLoader__.load({
 		Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
 
 		const React = require('react')
-		const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
 
 		const h = React.createElement
 
@@ -20,7 +19,7 @@ window.__ModuleLoader__.load({
 
 		const NERD_FONT_FAMILY = 'DSH Nerd Font Symbols'
 
-		const NERD_FONT_URL = '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'
+		const NERD_FONT_URL = '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=__NERD_FONT_HASH__'
 
 		const FALLBACK_FONT_STACK = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
@@ -34,17 +33,6 @@ window.__ModuleLoader__.load({
 
 		const COLOR_SCHEMES = __COLOR_SCHEMES__
 		const SCHEME_BY_ID = new Map(COLOR_SCHEMES.map((scheme) => [scheme.id, scheme]))
-
-		function injectStyle(name, css) {
-			if (typeof document === 'undefined') return
-			const tagId = `${PACKAGE_ID}/${name}`
-			if (document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) !== null) return
-			const tag = document.createElement('style')
-			tag.dataset.plugin = PACKAGE_ID
-			tag.dataset.pluginCss = tagId
-			tag.textContent = css
-			document.head.appendChild(tag)
-		}
 
 		const TERMINAL_CSS = `
 @font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("truetype");font-weight:normal;font-style:normal;font-display:swap}
@@ -75,10 +63,83 @@ window.__ModuleLoader__.load({
 .dta_select{border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;height:32px;padding:0 8px;outline:none}
 .dta_select:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
 .dta_toggle{align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12px;display:inline-flex}
+.dta_button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;border:none;border-radius:var(--dsw-radius-md);cursor:pointer;font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);background:transparent;padding:0 14px}
+.dta_button:disabled{cursor:not-allowed;opacity:.4}
+.dta_button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+.dta_button--md{height:36px}
+.dta_button--sm{height:28px;font-size:12px;line-height:18px;padding:0 10px;border-radius:var(--dsw-radius-sm)}
+.dta_button--primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}
+.dta_button--ghost{background:transparent}
+.dta_button--outline{border:.5px solid transparent;background:transparent;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsh-button-outline-color,var(--dsw-alias-border-l3))}
+.dta_button--toolbar{background:var(--dsw-alias-button-tool-bar-fill)}
+.dta_button--ghost:active:not(:disabled),.dta_button--outline:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
+.dta_buttonIcon{display:inline-flex;width:16px;height:16px;align-items:center;justify-content:center}
+.dta_switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:999px;background:var(--dsw-alias-border-l3);cursor:pointer}
+.dta_switch[aria-checked="true"]{background:var(--dsw-alias-brand-primary)}
+.dta_switch:disabled{cursor:default;opacity:.5}
+.dta_switch:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+.dta_switchThumb{display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary-foreground);transition:transform 120ms ease}
+.dta_switch[aria-checked="false"] .dta_switchThumb{background:var(--dsw-alias-switch-thumb)}
+.dta_switch[aria-checked="true"] .dta_switchThumb{transform:translateX(16px)}
+@media (hover:hover){.dta_button--primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}.dta_button--ghost:hover:not(:disabled),.dta_button--outline:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.dta_button--toolbar:hover:not(:disabled){background:var(--dsw-alias-button-tool-bar-hover)}}
 `
 
-		injectStyle('xterm.css', __XTERM_CSS__)
-		injectStyle('app.css', TERMINAL_CSS)
+		const TITLE_CSS =
+			'.dta_title{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.dta_titleInput{width:120px;min-width:48px;max-width:100%;color:inherit;font:inherit;background:var(--dsw-alias-bg-l1);border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);outline:none;padding:0 4px}'
+
+		function styleDefinitions() {
+			return [
+				{ name: 'xterm.css', css: __XTERM_CSS__ },
+				{ name: 'app.css', css: TERMINAL_CSS },
+				{ name: 'title.css', css: TITLE_CSS },
+			]
+		}
+
+		function removeStyleTag(tag) {
+			try {
+				if (typeof tag?.remove === 'function') tag.remove()
+				else if (tag?.parentNode != null && typeof tag.parentNode.removeChild === 'function') {
+					tag.parentNode.removeChild(tag)
+				}
+			} catch {
+
+			}
+		}
+
+		function removeStaleStyleTags(tagId) {
+			try {
+				const selector = `style[data-plugin-css=${JSON.stringify(tagId)}]`
+				if (typeof document.querySelectorAll === 'function') {
+					for (const node of document.querySelectorAll(selector)) removeStyleTag(node)
+					return
+				}
+				const existing = document.querySelector?.(selector)
+				if (existing !== null && existing !== undefined) removeStyleTag(existing)
+			} catch {
+
+			}
+		}
+
+		function registerStyles() {
+			if (typeof document === 'undefined' || document.head === undefined || document.head === null) return () => {}
+			const tags = []
+			for (const { name, css } of styleDefinitions()) {
+				const tagId = `${PACKAGE_ID}/${name}`
+				removeStaleStyleTags(tagId)
+				const tag = document.createElement('style')
+				tag.dataset.plugin = PACKAGE_ID
+				tag.dataset.pluginCss = tagId
+				tag.textContent = css
+				document.head.appendChild(tag)
+				tags.push(tag)
+			}
+			let disposed = false
+			return () => {
+				if (disposed) return
+				disposed = true
+				for (const tag of tags) removeStyleTag(tag)
+			}
+		}
 
 		const zh = {
 			title: '终端',
@@ -94,6 +155,7 @@ window.__ModuleLoader__.load({
 			closed: '终端已关闭。',
 			exited: '进程已退出（{code}）',
 			failed: '终端错误：{message}',
+			xtermLoadFailed: '终端组件加载失败：{message}',
 			rename: '终端名称',
 			unavailable: '不可用',
 			retry: '重试',
@@ -138,6 +200,7 @@ window.__ModuleLoader__.load({
 			closed: 'Terminal closed.',
 			exited: 'Process exited ({code})',
 			failed: 'Terminal error: {message}',
+			xtermLoadFailed: 'Failed to load the terminal component: {message}',
 			rename: 'Terminal name',
 			unavailable: 'Unavailable',
 			retry: 'Retry',
@@ -257,6 +320,26 @@ window.__ModuleLoader__.load({
 				.join('')}`
 		}
 
+		function readComputedStyle(node) {
+			try {
+				if (node === null || node === undefined || typeof globalThis.getComputedStyle !== 'function') {
+					return undefined
+				}
+				return globalThis.getComputedStyle(node)
+			} catch {
+				return undefined
+			}
+		}
+
+		function readCssNumber(style, property) {
+			try {
+				if (typeof style?.getPropertyValue !== 'function') return Number.NaN
+				return Number.parseInt(style.getPropertyValue(property), 10)
+			} catch {
+				return Number.NaN
+			}
+		}
+
 		function buildTheme(scheme, host) {
 			if (scheme !== null && scheme !== undefined) {
 				const theme = {
@@ -270,9 +353,9 @@ window.__ModuleLoader__.load({
 				for (let index = 0; index < ANSI_KEYS.length; index += 1) theme[ANSI_KEYS[index]] = scheme.ansi[index]
 				return theme
 			}
-			const style = globalThis.getComputedStyle(host)
-			const background = opaqueColor(style.backgroundColor, () => '#151517')
-			const foreground = opaqueColor(style.color, () => '#e6e6e6')
+			const style = readComputedStyle(host)
+			const background = opaqueColor(style?.backgroundColor, () => '#151517')
+			const foreground = opaqueColor(style?.color, () => '#e6e6e6')
 			return {
 				background,
 				foreground,
@@ -294,12 +377,20 @@ window.__ModuleLoader__.load({
 		let xtermModule
 		let xtermPromise
 
+		function validateXterm(loaded) {
+			if (loaded === null || loaded === undefined || typeof loaded.Terminal !== 'function') {
+				throw new Error('xterm chunk did not export a Terminal constructor')
+			}
+			return loaded
+		}
+
 		function loadXterm() {
 			xtermPromise ??= require
 				.async('./client.xterm.js')
 				.then((loaded) => {
-					xtermModule = loaded
-					return loaded
+					const valid = validateXterm(loaded)
+					xtermModule = valid
+					return valid
 				})
 				.catch((error) => {
 					xtermPromise = undefined
@@ -308,92 +399,122 @@ window.__ModuleLoader__.load({
 			return xtermPromise
 		}
 
+		function resetXterm() {
+			xtermPromise = undefined
+			xtermModule = undefined
+		}
+
 		function useXterm() {
-			const [loaded, setLoaded] = React.useState(xtermModule)
+			const [attempt, setAttempt] = React.useState(0)
+			const [state, setState] = React.useState(() =>
+				xtermModule === undefined
+					? { status: 'loading', module: undefined, error: undefined }
+					: { status: 'ready', module: xtermModule, error: undefined },
+			)
 			React.useEffect(() => {
-				if (loaded !== undefined) return undefined
+				if (xtermModule !== undefined) {
+					setState({ status: 'ready', module: xtermModule, error: undefined })
+					return undefined
+				}
 				let alive = true
+				setState({ status: 'loading', module: undefined, error: undefined })
 				loadXterm().then(
 					(value) => {
-						if (alive) setLoaded(value)
+						if (alive) setState({ status: 'ready', module: value, error: undefined })
 					},
 					(error) => {
-
 						console.error('[terminal-appearance] failed to load the xterm chunk', error)
+						if (alive) setState({ status: 'error', module: undefined, error })
 					},
 				)
 				return () => {
 					alive = false
 				}
-			}, [loaded])
-			return loaded
+			}, [attempt])
+			const retry = () => {
+				resetXterm()
+				setAttempt((value) => value + 1)
+			}
+			return { ...state, retry }
 		}
 
 		function proposeDimensions(terminal) {
-			if (terminal?.element === undefined || terminal.element.parentElement === null) return undefined
-			const dimensions = terminal._core?._renderService?.dimensions
-			if (dimensions === undefined) return undefined
-			if (dimensions.css.cell.width === 0 || dimensions.css.cell.height === 0) return undefined
-			const scrollbarWidth = terminal.options.scrollback === 0 ? 0 : terminal.options.overviewRuler?.width || 14
-			const parentStyle = globalThis.getComputedStyle(terminal.element.parentElement)
-			const style = globalThis.getComputedStyle(terminal.element)
-			const height = Number.parseInt(parentStyle.getPropertyValue('height'), 10)
-			const width = Math.max(0, Number.parseInt(parentStyle.getPropertyValue('width'), 10))
+			const element = terminal?.element
+			const parent = element?.parentElement
+			if (element === null || element === undefined || parent === null || parent === undefined) return undefined
+			const dimensions = terminal?._core?._renderService?.dimensions
+			const cell = dimensions?.css?.cell
+			const cellWidth = Number(cell?.width)
+			const cellHeight = Number(cell?.height)
+			if (!Number.isFinite(cellWidth) || !Number.isFinite(cellHeight) || cellWidth <= 0 || cellHeight <= 0) {
+				return undefined
+			}
+			const options = terminal?.options ?? {}
+			const scrollbarWidth = options.scrollback === 0 ? 0 : options.overviewRuler?.width || 14
+			const parentStyle = readComputedStyle(parent)
+			const style = readComputedStyle(element)
+			if (parentStyle === undefined || style === undefined) return undefined
+			const height = readCssNumber(parentStyle, 'height')
+			const rawWidth = readCssNumber(parentStyle, 'width')
+			const width = Number.isFinite(rawWidth) ? Math.max(0, rawWidth) : Number.NaN
 			if (!Number.isFinite(height) || !Number.isFinite(width)) return undefined
 			const paddingHeight =
-				Number.parseInt(style.getPropertyValue('padding-top'), 10) +
-				Number.parseInt(style.getPropertyValue('padding-bottom'), 10)
+				(readCssNumber(style, 'padding-top') || 0) + (readCssNumber(style, 'padding-bottom') || 0)
 			const paddingWidth =
-				Number.parseInt(style.getPropertyValue('padding-right'), 10) +
-				Number.parseInt(style.getPropertyValue('padding-left'), 10)
+				(readCssNumber(style, 'padding-right') || 0) + (readCssNumber(style, 'padding-left') || 0)
 			return {
-				cols: Math.max(
-					2,
-					Math.floor((width - paddingWidth - scrollbarWidth) / dimensions.css.cell.width),
-				),
-				rows: Math.max(1, Math.floor((height - paddingHeight) / dimensions.css.cell.height)),
+				cols: Math.max(2, Math.floor((width - paddingWidth - scrollbarWidth) / cellWidth)),
+				rows: Math.max(1, Math.floor((height - paddingHeight) / cellHeight)),
 			}
 		}
 
 		function fitScreen(terminal, state, model) {
 			const dimensions = proposeDimensions(terminal)
-			const environment = state.environment
+			const environment = state?.environment
 			if (dimensions === undefined || environment === undefined) return
 			const cols = Math.min(dimensions.cols, environment.maxCols)
 			const rows = Math.min(dimensions.rows, environment.maxRows)
-			if (cols < 2 || rows < 1) return
+			if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 2 || rows < 1) return
+			if (typeof terminal?.resize !== 'function') return
 			terminal.resize(cols, rows)
-			model.resize(cols, rows)
+			if (typeof model?.resize === 'function') model.resize(cols, rows)
 		}
 
 		function observeTerminalCursor(terminal, host, preferredCursor) {
+			if (typeof terminal?.onRender !== 'function') return { dispose() {} }
 			return terminal.onRender(() => {
-				const cursor = host.querySelector('.xterm-cursor')
-				if (cursor === null) return
-				cursor.classList.remove('xterm-cursor')
-				let background
-				let foreground
 				try {
-					const style = globalThis.getComputedStyle(cursor)
-					foreground = style.color
-					background = opaqueColor(
-						style.backgroundColor,
-						() => globalThis.getComputedStyle(host.querySelector('.xterm-scrollable-element')).backgroundColor,
+					const cursor = host?.querySelector?.('.xterm-cursor') ?? null
+					if (cursor === null) return
+					cursor.classList.remove('xterm-cursor')
+					let background
+					let foreground
+					try {
+						const style = readComputedStyle(cursor)
+						foreground = style?.color ?? '#ffffff'
+						const scrollable = host?.querySelector?.('.xterm-scrollable-element') ?? null
+						const surface = readComputedStyle(scrollable)
+						background = opaqueColor(style?.backgroundColor, () => surface?.backgroundColor ?? '#151517')
+					} finally {
+						cursor.classList.add('xterm-cursor')
+					}
+					const preferred = opaqueColor(preferredCursor?.(), () => background)
+					const backgroundLuminance = luminance(background)
+					const preferredLuminance = luminance(preferred)
+					const contrast =
+						(Math.max(backgroundLuminance, preferredLuminance) + 0.05) /
+						(Math.min(backgroundLuminance, preferredLuminance) + 0.05)
+					const fill = contrast >= 3 ? preferred : backgroundLuminance > 0.179 ? '#000000' : '#ffffff'
+					host?.style?.setProperty?.('--terminal-cursor', fill)
+					host?.style?.setProperty?.(
+						'--terminal-cursor-accent',
+						luminance(fill) > 0.179 ? '#000000' : '#ffffff',
 					)
-				} finally {
-					cursor.classList.add('xterm-cursor')
+					host?.style?.setProperty?.('--terminal-cursor-cell-background', background)
+					host?.style?.setProperty?.('--terminal-cursor-cell-foreground', foreground)
+				} catch {
+
 				}
-				const preferred = opaqueColor(preferredCursor(), () => background)
-				const backgroundLuminance = luminance(background)
-				const preferredLuminance = luminance(preferred)
-				const contrast =
-					(Math.max(backgroundLuminance, preferredLuminance) + 0.05) /
-					(Math.min(backgroundLuminance, preferredLuminance) + 0.05)
-				const fill = contrast >= 3 ? preferred : backgroundLuminance > 0.179 ? '#000000' : '#ffffff'
-				host.style.setProperty('--terminal-cursor', fill)
-				host.style.setProperty('--terminal-cursor-accent', luminance(fill) > 0.179 ? '#000000' : '#ffffff')
-				host.style.setProperty('--terminal-cursor-cell-background', background)
-				host.style.setProperty('--terminal-cursor-cell-foreground', foreground)
 			})
 		}
 
@@ -407,9 +528,137 @@ window.__ModuleLoader__.load({
 			return 0.2126 * r + 0.7152 * g + 0.0722 * b
 		}
 
-		function TerminalScreen({ state, model, visible, label, theme }) {
+		function cx(...values) {
+			return values.filter(Boolean).join(' ')
+		}
+
+		function DtaPlusIcon() {
+			return h(
+				'svg',
+				{ width: '16', height: '16', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+				h('path', {
+					d: 'M8 3.5v9M3.5 8h9',
+					stroke: 'currentColor',
+					strokeWidth: '1.5',
+					strokeLinecap: 'round',
+				}),
+			)
+		}
+
+		function TerminalGuideArtwork({ size = 36, className } = {}) {
+			return h(
+				'svg',
+				{
+					width: size,
+					height: size,
+					className,
+					viewBox: '0 0 36 36',
+					fill: 'none',
+					'aria-hidden': 'true',
+					xmlns: 'http://www.w3.org/2000/svg',
+				},
+				h('rect', {
+					x: '4.5',
+					y: '7',
+					width: '27',
+					height: '22',
+					rx: '5',
+					stroke: '#6f9bff',
+					strokeWidth: '2.2',
+				}),
+				h('path', {
+					d: 'M10.5 13.5 14.5 17.5 10.5 21.5',
+					stroke: '#6f9bff',
+					strokeWidth: '2.6',
+					strokeLinecap: 'round',
+					strokeLinejoin: 'round',
+				}),
+				h('path', { d: 'M17.5 21.5h6.5', stroke: '#a9c6ff', strokeWidth: '2.6', strokeLinecap: 'round' }),
+				h('circle', { cx: '24.5', cy: '12.5', r: '1.8', fill: '#f2b84b' }),
+				h('circle', { cx: '20.5', cy: '12.5', r: '1.8', fill: '#e87878' }),
+				h('circle', { cx: '16.5', cy: '12.5', r: '1.8', fill: '#63c99a' }),
+			)
+		}
+
+		function DtaButton({ variant = 'ghost', size = 'md', icon, className, children, type = 'button', ...rest }) {
+			return h(
+				'button',
+				{
+					type,
+					className: cx('dta_button', `dta_button--${variant}`, `dta_button--${size}`, className),
+					...rest,
+				},
+				icon === undefined || icon === null
+					? null
+					: h('span', { className: 'dta_buttonIcon', 'aria-hidden': 'true' }, icon),
+				children,
+			)
+		}
+
+		function DtaSwitch({ checked, onChange, label, disabled = false, title, className, autoFocus, describedBy }) {
+			return h(
+				'button',
+				{
+					type: 'button',
+					role: 'switch',
+					'aria-checked': checked,
+					'aria-label': label,
+					'aria-describedby': describedBy,
+					title,
+					disabled,
+					autoFocus,
+					className: cx('dta_switch', className),
+					onClick: () => {
+						onChange(!checked)
+					},
+				},
+				h('span', { className: 'dta_switchThumb' }),
+			)
+		}
+
+		function xtermErrorMessage(error) {
+			if (error !== null && error !== undefined && typeof error.message === 'string' && error.message.trim() !== '') {
+				return error.message
+			}
+			if (typeof error === 'string' && error.trim() !== '') return error
+			return 'unknown'
+		}
+
+		function renderXtermLoadError({ t, error, onRetry }) {
+			const translate = typeof t === 'function' ? t : (key) => key
+			return h(
+				'div',
+				{ className: 'dta_empty', role: 'alert' },
+				h(
+					'p',
+					{ className: 'dta_emptyMessage' },
+					translate('xtermLoadFailed', { message: xtermErrorMessage(error) }),
+				),
+				h(
+					DtaButton,
+					{
+						variant: 'primary',
+						size: 'sm',
+						onClick: onRetry,
+					},
+					translate('retry'),
+				),
+			)
+		}
+
+		function findTabChip(node) {
+			if (node === null || node === undefined || typeof node.closest !== 'function') return null
+			try {
+				return node.closest('[data-dockkit-tab], [data-dockkit-float-grip]') ?? null
+			} catch {
+				return null
+			}
+		}
+
+		function TerminalScreen({ state, model, visible, label, theme, t }) {
 			const currentAppearance = useAppearance()
-			const xterm = useXterm()
+			const xtermState = useXterm()
+			const xterm = xtermState.module
 			const host = React.useRef(null)
 			const terminal = React.useRef(undefined)
 			const lastRevision = React.useRef(0)
@@ -544,6 +793,10 @@ window.__ModuleLoader__.load({
 				if (visible && state.writable) terminal.current?.focus()
 			}, [visible, state.writable, xterm])
 
+			if (xtermState.status === 'error') {
+				return renderXtermLoadError({ t, error: xtermState.error, onRetry: xtermState.retry })
+			}
+
 			return h('div', { className: 'dta_screen', ref: host })
 		}
 
@@ -558,15 +811,11 @@ window.__ModuleLoader__.load({
 			if (state === undefined) return null
 
 			const newTerminal = h(
-				primitives.Button,
+				DtaButton,
 				{
 					variant: 'primary',
 					size: state.issue === 'missingTerminal' ? 'md' : 'sm',
-					icon: h(
-						'span',
-						{ className: 'dta_actionIcon', 'aria-hidden': 'true' },
-						h(primitives.IconPlusOutlineRegular, {}),
-					),
+					icon: h(DtaPlusIcon, {}),
 					onClick: () => {
 						tab.actions.openTab(TAB_KIND, { replaceTab: true })
 					},
@@ -623,7 +872,7 @@ window.__ModuleLoader__.load({
 				statusChildren.push(
 					' ',
 					h(
-						primitives.Button,
+						DtaButton,
 						{
 							variant: 'outline',
 							size: 'sm',
@@ -638,7 +887,7 @@ window.__ModuleLoader__.load({
 			if (retry) {
 				statusChildren.push(
 					h(
-						primitives.Button,
+						DtaButton,
 						{
 							variant: 'outline',
 							size: 'sm',
@@ -666,6 +915,7 @@ window.__ModuleLoader__.load({
 							visible: tab.visible,
 							label: t('title'),
 							theme,
+							t,
 						})
 					: null,
 				error !== undefined ? h('p', { className: 'dta_error', role: 'alert' }, t('failed', { message: error })) : null,
@@ -682,7 +932,7 @@ window.__ModuleLoader__.load({
 
 			React.useLayoutEffect(() => {
 				if (editing) return undefined
-				const chip = label.current?.closest('[data-dockkit-tab], [data-dockkit-float-grip]')
+				const chip = findTabChip(label.current)
 				const rename = (event) => {
 					event.stopPropagation()
 					cancelled.current = false
@@ -796,7 +1046,7 @@ window.__ModuleLoader__.load({
 						'label',
 						{ className: 'dta_toggle' },
 						h('span', null, t('nerdFont')),
-						h(primitives.Switch, {
+						h(DtaSwitch, {
 							checked: current.nerdFont,
 							label: t('nerdFont'),
 							onChange: (next) => setAppearance({ nerdFont: next }),
@@ -820,6 +1070,7 @@ window.__ModuleLoader__.load({
 			const t = ctx.locale.bind(NS)
 
 			globalThis.document?.fonts?.load(`16px "${NERD_FONT_FAMILY}"`)?.catch(() => {})
+			ctx.effect(() => registerStyles(), 'terminal-appearance: styles')
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'terminal-appearance: copy')
 
 			const occurrence = (sessionId, key) =>
@@ -864,7 +1115,7 @@ window.__ModuleLoader__.load({
 								commandId: 'terminal.new',
 								title: () => t('new'),
 								description: () => t('description'),
-								icon: primitives.PluginArtworkTerminal,
+								icon: TerminalGuideArtwork,
 							},
 						],
 					}),
@@ -920,11 +1171,6 @@ window.__ModuleLoader__.load({
 			)
 		}
 
-		injectStyle(
-			'title.css',
-			'.dta_title{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}.dta_titleInput{width:120px;min-width:48px;max-width:100%;color:inherit;font:inherit;background:var(--dsw-alias-bg-l1);border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);outline:none;padding:0 4px}',
-		)
-
 		exports.PACKAGE_ID = PACKAGE_ID
 		exports.inject = inject
 		exports.apply = apply
@@ -935,8 +1181,22 @@ window.__ModuleLoader__.load({
 			normalizeAppearance,
 			buildTheme,
 			NERD_FONT_FAMILY,
+			NERD_FONT_URL,
 			getAppearance,
 			setAppearance,
+			loadXterm,
+			resetXterm,
+			xtermErrorMessage,
+			renderXtermLoadError,
+			registerStyles,
+			proposeDimensions,
+			fitScreen,
+			observeTerminalCursor,
+			findTabChip,
+			DtaButton,
+			DtaSwitch,
+			DtaPlusIcon,
+			TerminalGuideArtwork,
 			TerminalBody,
 			TerminalScreen,
 			TerminalTitle,

@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, parse as parsePath, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 
@@ -22,6 +22,8 @@ const SKILL_WHEN_TO_USE =
 	'需要 ssh / scp / sftp / git 通过 ssh-agent 认证，而环境变量 SSH_AUTH_SOCK 为空、已失效或不确定时；或远程访问报 Permission denied (publickey)。'
 const DEFAULT_SSH_CONFIG_PATH = join(homedir(), '.ssh', 'config')
 const MAX_ALIASES = 64
+const MAX_INCLUDE_DEPTH = 8
+const MAX_INCLUDE_FILES = 64
 
 const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
@@ -166,10 +168,8 @@ function renderRules(settings) {
 	} catch (error) {
 		return invalidConfigRules(error)
 	}
-	let template
-	try {
-		template = readFileSync(settings.rulesPath, 'utf8')
-	} catch {
+	const template = readCachedText(settings.rulesPath)
+	if (template === null) {
 		return fallbackRules(settings, live)
 	}
 	const replacements = {
@@ -177,15 +177,15 @@ function renderRules(settings) {
 		'{{COMMAND_EXAMPLES}}': commandExamples(live.commands),
 		'{{FORCE_CONFIG_NOTE}}': forceConfigNote(live.forceConfigPath, live.commands),
 		'{{SSH_AGENT_NOTE}}': sshAgentNote(live.forceConfigPath),
-		'{{SSH_CONFIG_PATH}}': `\`${settings.sshConfigPath}\``,
+		'{{SSH_CONFIG_PATH}}': formatCodeSpan(settings.sshConfigPath),
 		'{{ALIASES}}': aliasTable(settings.sshConfigPath, live.commands),
 	}
 
-	let text = template
-	for (const [placeholder, value] of Object.entries(replacements)) {
-		text = text.replaceAll(placeholder, () => value)
-	}
-	return text
+	// 单遍替换：配置/路径值里出现的 {{...}} 保持字面量，不会被已替换内容再次展开。
+	return template.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key) => {
+		const value = replacements[`{{${key}}}`]
+		return value === undefined ? match : value
+	})
 }
 
 function fallbackRules(settings, live) {
@@ -196,7 +196,7 @@ function fallbackRules(settings, live) {
 			: '\n- 认证走 ssh-agent：不要假设 `SSH_AUTH_SOCK` 已设置或仍然有效；先加载 `ssh-agent-discovery` skill 扫描正在运行的 ssh-agent 并提取 socket；同一次 bash 调用内用 `SSH_AUTH_SOCK=<路径>` 执行远程命令；不要读取/导出私钥，不要执行 `ssh-add`（`ssh-add -l` 探测例外，输出必须丢弃）。'
 	return `# 安全规则缺失（fail-safe）
 
-SSH 密钥安全规则文件当前不可读（\`${settings.rulesPath}\`）。在规则恢复前：
+SSH 密钥安全规则文件当前不可读（${formatCodeSpan(settings.rulesPath)}）。在规则恢复前：
 
 - 禁止读取 \`~/.ssh\` 下的任何文件，禁止把密钥内容写入任何位置；
 - 除 ${formatCommands(live.commands)} 访问「授权主机」表中的别名外，禁止任何远程访问${flagNote}；无法确认别名时停止；${agentNote}
@@ -206,7 +206,7 @@ SSH 密钥安全规则文件当前不可读（\`${settings.rulesPath}\`）。在
 }
 
 function invalidConfigRules(error) {
-	const reason = error instanceof Error ? error.message : String(error)
+	const reason = sanitizeInlineText(error instanceof Error ? error.message : String(error))
 	return `# 安全规则：SSH 密钥与远程访问（插件配置无效，fail-closed）
 
 当前 dsh-ssh-key-guard 的配置无效，已按最严格策略处理：**禁止任何远程访问**。
@@ -266,29 +266,289 @@ function aliasTable(sshConfigPath, commands) {
 	const aliases = discoverAliases(sshConfigPath)
 	const allowed = commands.join(' / ')
 	if (aliases.length === 0) {
-		return `_（\`${sshConfigPath}\` 中当前没有可用别名：任何远程访问都必须先停止并请用户授权。）_`
+		return `_（${formatCodeSpan(sshConfigPath)} 中当前没有可用别名：任何远程访问都必须先停止并请用户授权。）_`
 	}
-	return ['| 别名 | 允许操作 |', '|---|---|', ...aliases.map((alias) => `| \`${alias}\` | ${allowed} |`)].join('\n')
+	return ['| 别名 | 允许操作 |', '|---|---|', ...aliases.map((alias) => `| ${formatAliasCell(alias)} | ${allowed} |`)].join('\n')
+}
+
+// 把任意值压成单行纯文本，避免换行/控制字符破坏提示词结构。
+function sanitizeInlineText(value) {
+	return String(value)
+		.replace(/[\r\n\t\u0085\u2028\u2029]+/g, ' ')
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+}
+
+// 动态选择反引号围栏，值里含反引号时也不会提前闭合行内代码。
+function formatCodeSpan(value, { table = false } = {}) {
+	let text = sanitizeInlineText(value)
+	if (table) text = text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
+	let fenceLength = 1
+	for (const run of text.match(/`+/g) ?? []) {
+		fenceLength = Math.max(fenceLength, run.length + 1)
+	}
+	const fence = '`'.repeat(fenceLength)
+	const padded =
+		text.startsWith('`') || text.endsWith('`') || text.startsWith(' ') || text.endsWith(' ')
+	return padded ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`
+}
+
+function formatAliasCell(alias) {
+	return formatCodeSpan(alias, { table: true })
+}
+
+function compareStrings(a, b) {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+// 基于 stat 签名（mtime/ctime/size/inode）缓存文件文本。每次读取前都会重新 stat：
+// 内容变化自动失效，文件被删除/不可读时立即回退（不返回过期缓存）。
+// 某些文件系统的时间戳粒度约 1ms，最近修改的文件不信任签名，直接重读以覆盖同一毫秒内的等长覆写。
+const RAPID_EDIT_WINDOW_MS = 2000
+const fileTextCache = new Map()
+
+function statSignature(stat) {
+	return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`
+}
+
+function readCachedText(filePath) {
+	let stat
+	try {
+		stat = statSync(filePath)
+	} catch {
+		fileTextCache.delete(filePath)
+		return null
+	}
+	if (!stat.isFile()) {
+		fileTextCache.delete(filePath)
+		return null
+	}
+	const signature = statSignature(stat)
+	const cached = fileTextCache.get(filePath)
+	const recentlyModified = Date.now() - stat.mtimeMs < RAPID_EDIT_WINDOW_MS
+	if (cached !== undefined && cached.signature === signature && !recentlyModified) return cached.content
+	let content
+	try {
+		content = readFileSync(filePath, 'utf8')
+	} catch {
+		fileTextCache.delete(filePath)
+		return null
+	}
+	fileTextCache.set(filePath, { signature, content })
+	return content
+}
+
+function pathExists(filePath) {
+	try {
+		statSync(filePath)
+		return true
+	} catch {
+		return false
+	}
+}
+
+function isRegularFile(filePath) {
+	try {
+		return statSync(filePath).isFile()
+	} catch {
+		return false
+	}
 }
 
 export function discoverAliases(sshConfigPath) {
-	let text
-	try {
-		text = readFileSync(sshConfigPath, 'utf8')
-	} catch {
-		return []
-	}
-	const seen = new Set()
-	for (const raw of text.split(/\r?\n/)) {
-		const line = raw.split('#')[0].trim()
-		if (line === '') continue
-		const match = /^Host\s+(.+)$/i.exec(line)
-		if (match === null) continue
-		for (const token of match[1].split(/\s+/)) {
-			if (token === '' || /[*?!]/.test(token)) continue
-			if (seen.size >= MAX_ALIASES) return [...seen]
-			seen.add(token)
+	if (typeof sshConfigPath !== 'string' || sshConfigPath === '') return []
+	const aliases = new Set()
+	const visited = new Set()
+	let processedFiles = 0
+
+	const visit = (filePath, depth) => {
+		if (depth > MAX_INCLUDE_DEPTH || processedFiles >= MAX_INCLUDE_FILES) return
+		let canonical
+		try {
+			canonical = realpathSync(filePath)
+		} catch {
+			return
+		}
+		if (visited.has(canonical)) return
+		visited.add(canonical)
+		processedFiles += 1
+		const text = readCachedText(canonical)
+		if (text === null) return
+		for (const raw of text.split(/\r?\n/)) {
+			const line = raw.split('#')[0].trim()
+			if (line === '') continue
+			const includeMatch = /^Include\s+(.+)$/i.exec(line)
+			if (includeMatch !== null) {
+				if (depth >= MAX_INCLUDE_DEPTH) continue
+				for (const pattern of splitIncludeArgs(includeMatch[1])) {
+					if (processedFiles >= MAX_INCLUDE_FILES) break
+					for (const target of expandIncludePattern(pattern, dirname(filePath))) {
+						if (processedFiles >= MAX_INCLUDE_FILES) break
+						visit(target, depth + 1)
+					}
+				}
+				continue
+			}
+			const match = /^Host\s+(.+)$/i.exec(line)
+			if (match === null) continue
+			for (const token of match[1].split(/\s+/)) {
+				if (token === '' || /[*?!]/.test(token)) continue
+				aliases.add(token)
+			}
 		}
 	}
-	return [...seen]
+
+	visit(sshConfigPath, 0)
+	return [...aliases].sort(compareStrings).slice(0, MAX_ALIASES)
+}
+
+function splitIncludeArgs(value) {
+	const args = []
+	let current = ''
+	let quote = null
+	for (let index = 0; index < value.length; index += 1) {
+		const char = value[index]
+		if (quote !== null) {
+			if (char === quote) {
+				quote = null
+			} else if (char === '\\' && quote === '"' && index + 1 < value.length) {
+				index += 1
+				current += value[index]
+			} else {
+				current += char
+			}
+			continue
+		}
+		if (char === '"' || char === "'") {
+			quote = char
+		} else if (/\s/.test(char)) {
+			if (current !== '') {
+				args.push(current)
+				current = ''
+			}
+		} else {
+			current += char
+		}
+	}
+	if (current !== '') args.push(current)
+	return args
+}
+
+function expandIncludePattern(pattern, baseDir) {
+	if (pattern === '') return []
+	let value = pattern
+	if (value === '~') {
+		const home = resolveHome()
+		if (home === null) return []
+		value = home
+	} else if (value.startsWith('~/') || value.startsWith('~\\')) {
+		const home = resolveHome()
+		if (home === null) return []
+		value = join(home, value.slice(2))
+	} else if (value.startsWith('~')) {
+		// `~user` 需要查询系统账户，插件不做这种展开，直接忽略该 Include。
+		return []
+	}
+	const absolute = isAbsolute(value) ? value : resolve(baseDir, value)
+	if (!hasGlobMagic(absolute)) return isRegularFile(absolute) ? [absolute] : []
+	return expandGlob(absolute)
+}
+
+function resolveHome() {
+	try {
+		return homedir()
+	} catch {
+		return null
+	}
+}
+
+function hasGlobMagic(value) {
+	return /[*?\[]/.test(value)
+}
+
+function expandGlob(pattern) {
+	const root = parsePath(pattern).root
+	const segments = pattern
+		.slice(root.length)
+		.split(/[\\/]+/)
+		.filter((segment) => segment !== '')
+	let candidates = [root]
+	for (const segment of segments) {
+		const next = []
+		const magic = hasGlobMagic(segment)
+		let matcher = null
+		if (magic) {
+			try {
+				matcher = globSegmentRegExp(segment)
+			} catch {
+				return []
+			}
+		}
+		for (const base of candidates) {
+			if (!magic) {
+				const candidate = join(base, segment)
+				if (pathExists(candidate)) next.push(candidate)
+				continue
+			}
+			let names
+			try {
+				names = readdirSync(base)
+			} catch {
+				continue
+			}
+			names.sort(compareStrings)
+			const allowDot = segment.startsWith('.')
+			for (const name of names) {
+				if (name.startsWith('.') && !allowDot) continue
+				if (matcher.test(name)) next.push(join(base, name))
+			}
+		}
+		if (next.length === 0) return []
+		candidates = next
+	}
+	return candidates.filter(isRegularFile).sort(compareStrings)
+}
+
+// 仅支持 OpenSSH Include 常见的单段通配：*、?、[abc]/[a-z]/[!abc]；不跨 `/`。
+function globSegmentRegExp(segment) {
+	let source = '^'
+	for (let index = 0; index < segment.length; index += 1) {
+		const char = segment[index]
+		if (char === '*') {
+			source += '.*'
+			continue
+		}
+		if (char === '?') {
+			source += '.'
+			continue
+		}
+		if (char === '[') {
+			const end = segment.indexOf(']', index + 1)
+			if (end === -1) {
+				source += '\\['
+				continue
+			}
+			let content = segment.slice(index + 1, end)
+			let negated = false
+			if (content.startsWith('!') || content.startsWith('^')) {
+				negated = true
+				content = content.slice(1)
+			}
+			if (content === '') {
+				source += '\\[\\]'
+				index = end
+				continue
+			}
+			const escaped = content
+				.replace(/\\/g, '\\\\')
+				.replace(/\]/g, '\\]')
+				.replace(/\[/g, '\\[')
+				.replace(/\^/g, '\\^')
+			source += `[${negated ? '^' : ''}${escaped}]`
+			index = end
+			continue
+		}
+		source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	}
+	source += '$'
+	return new RegExp(source)
 }
