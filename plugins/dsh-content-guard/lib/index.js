@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import z from '@deepseek-ai/schemastery'
@@ -30,6 +31,9 @@ const PERMISSION_CACHE_LIMIT = 256
 const FILE_FINDING_CACHE_LIMIT = 128
 
 const MESSAGE_FINDING_CACHE_LIMIT = 512
+
+/** 单个附件读取的超时上限；超时/外部取消都按读取失败处理，由 failClosedOnError 决定是否拦截。 */
+const ATTACHMENT_READ_TIMEOUT_MS = 30000
 
 const CODES = Object.freeze({
 	blocked: 'CONTENT_GUARD_BLOCKED',
@@ -157,7 +161,7 @@ export async function inspectRequest(ctx, state, options) {
 		for (const ref of collectFileRefs(messages, plan, scanOptions)) {
 			let fileFindings = state.fileFindings.get(ref.attachmentId)
 			if (fileFindings === undefined) {
-				const text = await readAttachmentText(ctx, ref, settings.maxFileScanBytes)
+				const text = await readAttachmentText(ctx, ref, settings.maxFileScanBytes, options?.signal)
 				if (text === undefined) {
 					logDebug(ctx, `content-guard: attachment "${ref.name}" is unreadable; name rules still apply`)
 					fileFindings = []
@@ -300,8 +304,16 @@ export async function inspectRequest(ctx, state, options) {
 function messageCacheKey(message, messageIndex) {
 	const role = typeof message?.role === 'string' ? message.role : ''
 	const id = typeof message?.id === 'string' && message.id !== '' ? message.id : ''
+	let serialized
+	try {
+		serialized = JSON.stringify(message?.content)
+	} catch {
+		serialized = undefined
+	}
+	if (serialized === undefined) return null
+	const contentHash = createHash('sha256').update(serialized).digest('hex').slice(0, 32)
 
-	return id === '' ? null : `${role}\u0000${id}`
+	return `${role}\u0000${id}\u0000${Number.isInteger(messageIndex) ? messageIndex : ''}\u0000${contentHash}`
 }
 
 function scanMessageCached(state, message, messageIndex, scanOptions) {
@@ -343,8 +355,17 @@ function dedupeFindings(findings) {
 
 function combineSignals(internal, external) {
 	if (external === undefined || external === null) return internal
+	if (internal === undefined || internal === null) return external
 	if (typeof AbortSignal.any === 'function') return AbortSignal.any([internal, external])
-	return internal
+	const controller = new AbortController()
+	const abort = (source) => {
+		if (!controller.signal.aborted) controller.abort(source?.reason)
+	}
+	if (internal.aborted) abort(internal)
+	else internal.addEventListener('abort', () => abort(internal), { once: true })
+	if (external.aborted) abort(external)
+	else external.addEventListener('abort', () => abort(external), { once: true })
+	return controller.signal
 }
 
 function buildPrompt(settings, findings) {
@@ -551,22 +572,33 @@ function resolveAgent(ctx, options) {
 	}
 }
 
-async function readAttachmentText(ctx, ref, maxBytes) {
+async function readAttachmentText(ctx, ref, maxBytes, signal) {
 	const attachments = ctx.get('attachments')
 	if (attachments === undefined || typeof attachments.readFileStream !== 'function') return undefined
+	const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0
+	if (limit === 0) return undefined
+	const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ATTACHMENT_READ_TIMEOUT_MS) : undefined
+	const combined = combineSignals(timeout, signal)
 	try {
 		const chunks = []
 		let total = 0
-		for await (const chunk of attachments.readFileStream(ref)) {
+		for await (const chunk of attachments.readFileStream(ref, combined)) {
+			if (combined?.aborted) throw combined.reason ?? new Error('attachment read aborted')
 			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-			chunks.push(buffer)
-			total += buffer.byteLength
-			if (total >= maxBytes) break
+			const remaining = limit - total
+			if (remaining <= 0) break
+			const piece = buffer.byteLength > remaining ? buffer.subarray(0, remaining) : buffer
+			if (piece.byteLength > 0) {
+				chunks.push(piece)
+				total += piece.byteLength
+			}
+			if (total >= limit) break
 		}
-		const merged = Buffer.concat(chunks).subarray(0, maxBytes)
+		const merged = Buffer.concat(chunks, total)
 		if (isProbablyBinary(merged)) return undefined
 		return merged.toString('utf8')
 	} catch (error) {
+		if (combined?.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
 		logDebug(ctx, `content-guard: cannot read attachment "${ref.name}": ${errorMessage(error)}`)
 		return undefined
 	}

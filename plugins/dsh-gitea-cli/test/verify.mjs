@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import {
+	accessSync,
+	chmodSync,
+	constants,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
 	GT_BINARY,
@@ -13,14 +24,22 @@ import {
 	inject,
 	loadGtVersion,
 	parseSkillDocument,
+	registerAgentSkill,
 	renderSkill,
 	shellQuote,
+	validateGtBinary,
 } from '../lib/index.js'
 
-function capture() {
+function capture(options) {
 	const skills = []
 	const effects = []
+	const warnings = []
 	const ctx = {
+		logger: {
+			warn(...args) {
+				warnings.push(args.map(String).join(' '))
+			},
+		},
 		skills: {
 			register(skill) {
 				skills.push(skill)
@@ -33,8 +52,13 @@ function capture() {
 			return () => {}
 		},
 	}
-	apply(ctx)
-	return { skills, effects, skill: skills[0] }
+	if (options === undefined) {
+		apply(ctx)
+	} else {
+		const dispose = registerAgentSkill(ctx, options)
+		effects.push({ label: 'test: injected paths', dispose })
+	}
+	return { skills, effects, skill: skills[0], warnings }
 }
 
 function sha256(path) {
@@ -169,6 +193,216 @@ const brokenCtx = {
 	},
 }
 assert.doesNotThrow(() => apply(brokenCtx), 'apply 不应同步抛错')
+
+// --- 加固回归：内置 gt 启动校验 ---
+const defaultValidation = validateGtBinary()
+assert.equal(defaultValidation.ok, true, '默认内置 gt 应通过启动校验')
+assert.equal(defaultValidation.sha256, actualHash, '校验结果的 SHA-256 应与实际一致')
+assert.equal(defaultValidation.info.version, info.version, '校验结果应携带版本元数据')
+
+// 测试目录放在仓库所在的可执行文件系统上：/tmp 可能以 noexec 挂载，无法验证 X_OK。
+const tempRoot = mkdtempSync(join(import.meta.dirname, '.tmp-'))
+try {
+	const fakeBinaryContent = '#!/bin/sh\necho "gt version 9.9.9"\n'
+	const fakeSha256 = createHash('sha256').update(fakeBinaryContent).digest('hex')
+	const writeTemp = (name, content, mode) => {
+		const path = join(tempRoot, name)
+		writeFileSync(path, content)
+		if (mode !== undefined) chmodSync(path, mode)
+		return path
+	}
+	const writeVersionInfo = (name, fields) => {
+		const path = join(tempRoot, name)
+		writeFileSync(path, JSON.stringify({ name: 'gt', version: '9.9.9', ...fields }))
+		return path
+	}
+	const validBinary = writeTemp('gt-valid', fakeBinaryContent, 0o755)
+	const validInfo = writeVersionInfo('gt-valid.json', { sha256: fakeSha256 })
+	const preamblePath = writeTemp('PREAMBLE.md', 'BIN={{GT_BIN}}\nDIR={{GT_BIN_DIR}}\nVERSION={{GT_VERSION}}\n')
+	const validSkillPath = writeTemp(
+		'SKILL-valid.md',
+		'\uFEFF---\r\nname: gt\r\ndescription: >-\r\n  Valid temp skill\r\n  description.\r\n---\r\n\r\n# Temp body\r\n',
+	)
+
+	const validValidation = validateGtBinary({ binaryPath: validBinary, versionInfoPath: validInfo })
+	assert.equal(validValidation.ok, true, '合法的可执行二进制与匹配的元数据应通过校验')
+	assert.equal(validValidation.sha256, fakeSha256)
+	assert.equal(validValidation.info.version, '9.9.9')
+
+	const validRun = capture({
+		binaryPath: validBinary,
+		versionInfoPath: validInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+	})
+	assert.equal(validRun.skills.length, 1, '校验通过时应注册 skill')
+	assert.equal(validRun.warnings.length, 0, '校验通过时不应产生告警')
+	assert.equal(validRun.skill.description, 'Valid temp skill description.')
+	assert.equal(validRun.skill.path, validSkillPath)
+	assert.deepEqual(validRun.skill.resourceBase, { kind: 'directory', path: tempRoot })
+	assert.ok(validRun.skill.content.includes(`BIN=${shellQuote(validBinary)}`), '前言应使用校验通过的可执行文件路径')
+	assert.ok(validRun.skill.content.includes(`DIR=${shellQuote(tempRoot)}`), '前言应使用可执行文件所在目录')
+	assert.ok(validRun.skill.content.includes('VERSION=9.9.9'), '前言应使用元数据中的版本')
+	assert.ok(validRun.skill.content.includes('# Temp body'), '应保留通过校验的 skill 正文')
+
+	const missingBinary = join(tempRoot, 'gt-missing')
+	const missingValidation = validateGtBinary({ binaryPath: missingBinary, versionInfoPath: validInfo })
+	assert.equal(missingValidation.ok, false, '缺失二进制应校验失败')
+	assert.equal(missingValidation.reason, 'binary-missing')
+	const missingRun = capture({
+		binaryPath: missingBinary,
+		versionInfoPath: validInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+	})
+	assert.equal(missingRun.skills.length, 0, '缺失二进制时不应注册 skill')
+	assert.equal(missingRun.warnings.length, 1, '缺失二进制应产生一条告警')
+	assert.match(missingRun.warnings[0], /内置 gt 校验失败.*跳过注册.*不存在或不可访问/, '告警应明确说明缺失并跳过注册')
+	assert.equal(typeof missingRun.effects[0].dispose, 'function', '失败路径仍应返回清理函数')
+
+	const nonExecutable = writeTemp('gt-noexec', fakeBinaryContent, 0o644)
+	const nonExecutableInfo = writeVersionInfo('gt-noexec.json', { sha256: fakeSha256 })
+	const nonExecutableValidation = validateGtBinary({ binaryPath: nonExecutable, versionInfoPath: nonExecutableInfo })
+	assert.equal(nonExecutableValidation.ok, false, '不可执行文件应校验失败')
+	assert.equal(nonExecutableValidation.reason, 'binary-not-executable')
+	const nonExecutableRun = capture({
+		binaryPath: nonExecutable,
+		versionInfoPath: nonExecutableInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+	})
+	assert.equal(nonExecutableRun.skills.length, 0, '不可执行二进制时不应注册 skill')
+	assert.equal(nonExecutableRun.warnings.length, 1, '不可执行二进制应产生一条告警')
+	assert.match(nonExecutableRun.warnings[0], /内置 gt 校验失败.*跳过注册.*不可执行/, '告警应明确说明不可执行并跳过注册')
+
+	const mismatchInfo = writeVersionInfo('gt-mismatch.json', { sha256: '0'.repeat(64) })
+	const mismatchValidation = validateGtBinary({ binaryPath: validBinary, versionInfoPath: mismatchInfo })
+	assert.equal(mismatchValidation.ok, false, '哈希不匹配应校验失败')
+	assert.equal(mismatchValidation.reason, 'sha256-mismatch')
+	assert.equal(mismatchValidation.expectedSha256, '0'.repeat(64))
+	assert.equal(mismatchValidation.actualSha256, fakeSha256)
+	const mismatchRun = capture({
+		binaryPath: validBinary,
+		versionInfoPath: mismatchInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+	})
+	assert.equal(mismatchRun.skills.length, 0, '哈希不匹配时不应注册 skill')
+	assert.equal(mismatchRun.warnings.length, 1, '哈希不匹配应产生一条告警')
+	assert.match(mismatchRun.warnings[0], /内置 gt 校验失败.*跳过注册.*SHA-256.*不一致/, '告警应明确说明哈希不一致并跳过注册')
+
+	const invalidInfo = writeTemp('gt-invalid.json', '{not-json')
+	const invalidInfoValidation = validateGtBinary({ binaryPath: validBinary, versionInfoPath: invalidInfo })
+	assert.equal(invalidInfoValidation.ok, false, '版本元数据损坏应校验失败')
+	assert.equal(invalidInfoValidation.reason, 'version-info')
+	const invalidInfoRun = capture({
+		binaryPath: validBinary,
+		versionInfoPath: invalidInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+	})
+	assert.equal(invalidInfoRun.skills.length, 0, '版本元数据损坏时不应注册 skill')
+	assert.equal(invalidInfoRun.warnings.length, 1, '版本元数据损坏应产生一条告警')
+	assert.match(invalidInfoRun.warnings[0], /内置 gt 校验失败.*跳过注册.*无法读取版本元数据/, '告警应明确说明元数据不可读并跳过注册')
+	assert.equal(loadGtVersion(invalidInfo), 'unknown', '元数据损坏时 loadGtVersion 仍保持 unknown 兼容行为')
+
+	const noShaInfo = writeVersionInfo('gt-no-sha.json', {})
+	const noShaValidation = validateGtBinary({ binaryPath: validBinary, versionInfoPath: noShaInfo })
+	assert.equal(noShaValidation.ok, false, '缺少 sha256 的元数据应校验失败')
+	assert.equal(noShaValidation.reason, 'version-info')
+	assert.match(noShaValidation.message, /SHA-256/, '错误信息应指出缺少 SHA-256')
+
+	const dirInfo = writeVersionInfo('gt-dir.json', { sha256: fakeSha256 })
+	const dirValidation = validateGtBinary({ binaryPath: tempRoot, versionInfoPath: dirInfo })
+	assert.equal(dirValidation.ok, false, '目录不是可执行二进制')
+	assert.equal(dirValidation.reason, 'binary-not-file')
+
+	// --- 加固回归：frontmatter 解析与注册 ---
+	const doubleQuoted = parseSkillDocument(
+		'\uFEFF---\r\nname: gt\r\ndescription: "Line: one \\"quoted\\" # keep" # trailing comment\r\nlicense: MIT\r\n---\r\n\r\n# Body\r\n',
+	)
+	assert.equal(doubleQuoted.ok, true, '带 BOM/CRLF 的引号 frontmatter 应可解析')
+	assert.equal(doubleQuoted.meta.description, 'Line: one "quoted" # keep', '双引号应支持转义并保留 # 字符')
+	assert.equal(doubleQuoted.meta.name, 'gt')
+	assert.ok(doubleQuoted.body.trimStart().startsWith('# Body'), '应剥离带 BOM 的 frontmatter 并保留正文')
+
+	const singleQuoted = parseSkillDocument("---\nname: gt\ndescription: 'It''s a # hash' # comment\n---\nbody")
+	assert.equal(singleQuoted.ok, true)
+	assert.equal(singleQuoted.meta.description, "It's a # hash", '单引号应支持连续单引号转义并保留 # 字符')
+
+	const literalStrip = parseSkillDocument('---\ndescription: |-\n  line one\n  line two\n---\n')
+	assert.equal(literalStrip.ok, true)
+	assert.equal(literalStrip.meta.description, 'line one\nline two', '字面块 |- 应保留换行并去掉末尾换行')
+
+	const literalClip = parseSkillDocument('---\ndescription: |\n  line one\n  line two\n---\n')
+	assert.equal(literalClip.ok, true)
+	assert.equal(literalClip.meta.description, 'line one\nline two\n', '字面块 | 应保留单个末尾换行')
+
+	const literalKeep = parseSkillDocument('---\ndescription: |+\n  line one\n  line two\n\n---\n')
+	assert.equal(literalKeep.ok, true)
+	assert.equal(literalKeep.meta.description, 'line one\nline two\n\n', '字面块 |+ 应保留尾部空行')
+
+	const foldedClip = parseSkillDocument('---\ndescription: >\n  first line\n  second line\n---\n')
+	assert.equal(foldedClip.ok, true)
+	assert.equal(foldedClip.meta.description, 'first line second line\n', '折叠块 > 应折叠换行并保留末尾换行')
+
+	const foldedStrip = parseSkillDocument('---\ndescription: >-\n  first line\n  second line\n\n  second paragraph\n---\n')
+	assert.equal(foldedStrip.ok, true)
+	assert.equal(foldedStrip.meta.description, 'first line second line\nsecond paragraph', '折叠块 >- 应保留段落换行')
+
+	const plainMultiline = parseSkillDocument(
+		'---\n# comment\nname: gt # name comment\ndescription: first line\n  second line\n\n  second paragraph\n---\n',
+	)
+	assert.equal(plainMultiline.ok, true)
+	assert.equal(plainMultiline.meta.name, 'gt', '行内注释不应进入字段值')
+	assert.equal(plainMultiline.meta.description, 'first line second line\nsecond paragraph', '普通多行标量应折叠为空格与段落换行')
+
+	const explicitIndent = parseSkillDocument('---\ndescription: |2-\n  a\n    b\n---\n')
+	assert.equal(explicitIndent.ok, true)
+	assert.equal(explicitIndent.meta.description, 'a\n  b', '显式缩进指示器应保留相对缩进')
+
+	const malformedDocs = [
+		['缺少 frontmatter', '# just a body\n', /缺少 YAML frontmatter/],
+		['frontmatter 未闭合', '---\nname: gt\ndescription: hi\n', /缺少结束分隔符/],
+		['字段行缺少冒号', '---\nname: gt\ndescription\n---\nbody', /无法解析为 key: value/],
+		['双引号未闭合', '---\ndescription: "oops\n---\nbody', /双引号字符串未闭合/],
+		['单引号未闭合', "---\ndescription: 'oops\n---\nbody", /单引号字符串未闭合/],
+		['块标量头非法', '---\ndescription: >x\n---\nbody', /块标量头非法/],
+		['字段重复', '---\ndescription: a\ndescription: b\n---\nbody', /字段重复/],
+		['块缩进不一致', '---\ndescription: |\n    a\n  b\n---\nbody', /缩进不一致/],
+		['嵌套结构', '---\ndescription: hi\n  nested: value\n---\nbody', /不支持嵌套结构/],
+		['flow 集合', '---\ndescription: [a, b]\n---\nbody', /flow 集合/],
+	]
+	for (const [label, text, pattern] of malformedDocs) {
+		const parsedMalformed = parseSkillDocument(text)
+		assert.equal(parsedMalformed.ok, false, `${label} 应解析失败`)
+		assert.match(parsedMalformed.error, pattern, `${label} 应给出明确错误`)
+	}
+
+	const badSkillCases = [
+		['缺少 frontmatter', '# no frontmatter\n', /frontmatter 解析失败.*跳过注册/],
+		['frontmatter 未闭合', '---\nname: gt\ndescription: hi\n', /frontmatter 解析失败.*跳过注册/],
+		['缺少 description', '---\nname: gt\nlicense: MIT\n---\n\n# Body\n', /缺少有效的 frontmatter description.*跳过注册/],
+		['空 description', '---\nname: gt\ndescription: ""\n---\n\n# Body\n', /缺少有效的 frontmatter description.*跳过注册/],
+		['null description', '---\nname: gt\ndescription: null\n---\n\n# Body\n', /缺少有效的 frontmatter description.*跳过注册/],
+		['非法 frontmatter 字段', '---\nname: gt\ndescription: "unclosed\n---\n\n# Body\n', /frontmatter 解析失败.*跳过注册/],
+	]
+	for (const [index, [label, text, pattern]] of badSkillCases.entries()) {
+		const skillPath = writeTemp(`SKILL-bad-${index}.md`, text)
+		const run = capture({
+			binaryPath: validBinary,
+			versionInfoPath: validInfo,
+			skillPath,
+			preamblePath,
+		})
+		assert.equal(run.skills.length, 0, `${label} 不应静默注册 skill`)
+		assert.equal(run.warnings.length, 1, `${label} 应产生一条告警`)
+		assert.match(run.warnings[0], pattern, `${label} 应给出明确告警`)
+		assert.equal(typeof run.effects[0].dispose, 'function', `${label} 仍应返回清理函数`)
+	}
+} finally {
+	rmSync(tempRoot, { recursive: true, force: true })
+}
 
 console.log(
 	`PASS  skill=%s  source=official:%s  gt=%s  platform=%s  sha256=%s  versionSmoke=ok  schemaSmoke=ok`,

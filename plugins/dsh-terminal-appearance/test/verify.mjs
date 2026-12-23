@@ -10,6 +10,8 @@ import vm from 'node:vm'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (path) => readFileSync(join(root, path), 'utf8')
 const readBuffer = (path) => readFileSync(join(root, path))
+const fontSha = createHash('sha256').update(readBuffer('assets/SymbolsNerdFontMono-Regular.ttf')).digest('hex')
+const expectedFontUrl = `/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=${fontSha}`
 
 function fontDeclaresCodepoint(font, codepoint) {
   const tableCount = font.readUInt16BE(4)
@@ -47,15 +49,42 @@ const check = async (name, fn) => {
 
 function createDocumentStub() {
   const styles = []
-  const makeElement = () => ({
+  const matches = (selector, style) => {
+    const match = /^style\[data-plugin-css="(.*)"\]$/u.exec(selector)
+    return match !== null && style.dataset.pluginCss === match[1]
+  }
+  const head = {
+    children: [],
+    appendChild(element) {
+      if (element.parentNode !== null) element.parentNode.removeChild(element)
+      element.parentNode = head
+      head.children.push(element)
+      styles.push(element)
+    },
+    removeChild(element) {
+      const index = head.children.indexOf(element)
+      if (index >= 0) head.children.splice(index, 1)
+      const styleIndex = styles.indexOf(element)
+      if (styleIndex >= 0) styles.splice(styleIndex, 1)
+      element.parentNode = null
+    },
+  }
+  const makeElement = (tag) => ({
+    tagName: tag,
     dataset: {},
     attributes: {},
     style: { setProperty() {}, removeProperty() {} },
     textContent: '',
+    parentNode: null,
     setAttribute(name, value) {
       this.attributes[name] = value
     },
     appendChild() {},
+    remove() {
+      if (this.parentNode !== null && typeof this.parentNode.removeChild === 'function') {
+        this.parentNode.removeChild(this)
+      }
+    },
     addEventListener() {},
     removeEventListener() {},
     closest() {
@@ -64,24 +93,22 @@ function createDocumentStub() {
     querySelector() {
       return null
     },
+    querySelectorAll() {
+      return []
+    },
   })
   return {
     styles,
     querySelector(selector) {
-      const match = /^style\[data-plugin-css="(.*)"\]$/u.exec(selector)
-      if (match === null) return null
-      return styles.find((style) => style.dataset.pluginCss === match[1]) ?? null
+      return styles.find((style) => matches(selector, style)) ?? null
+    },
+    querySelectorAll(selector) {
+      return styles.filter((style) => matches(selector, style))
     },
     createElement(tag) {
-      const element = makeElement()
-      element.tagName = tag
-      return element
+      return makeElement(tag)
     },
-    head: {
-      appendChild(element) {
-        styles.push(element)
-      },
-    },
+    head,
     documentElement: { lang: 'zh-CN' },
     fonts: { load: () => Promise.resolve([]) },
   }
@@ -124,7 +151,11 @@ function loadBundle(file, overrides = {}) {
 
 function reactStub() {
   const React = {
-    createElement: (...args) => ({ type: args[0], props: args[1] ?? {} }),
+    createElement: (...args) => {
+      const props = { ...(args[1] ?? {}) }
+      if (args.length > 2) props.children = args.length === 3 ? args[2] : args.slice(2)
+      return { type: args[0], props }
+    },
     Fragment: Symbol.for('react.fragment'),
     useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: () => {},
@@ -137,12 +168,13 @@ function reactStub() {
 
 function fakeRequire() {
   const React = reactStub()
-  const primitives = new Proxy({}, { get: () => function PrimitiveStub() {} })
+  const requested = []
   const require = (specifier) => {
+    requested.push(specifier)
     if (specifier === 'react') return React
-    if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected require(${JSON.stringify(specifier)})`)
   }
+  require.requested = requested
   require.async = async (specifier) => {
     throw new Error(`unexpected dynamic chunk load ${JSON.stringify(specifier)}`)
   }
@@ -205,6 +237,15 @@ await check('GET serves the Nerd Font binary with immutable caching', async () =
   const head = await callRoute('HEAD', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf')
   assert.equal(head.status, 200)
   assert.equal(head.body, undefined)
+
+  const versioned = await callRoute(
+    'GET',
+    '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=0123456789abcdef',
+  )
+  assert.equal(versioned.status, 200)
+  assert.ok(Buffer.isBuffer(versioned.body))
+  assert.equal(versioned.body.byteLength, response.body.byteLength)
+  assert.equal(versioned.headers['content-type'], 'font/ttf')
 })
 
 await check('unknown assets, traversal and wrong methods are rejected', async () => {
@@ -221,17 +262,16 @@ await check('bundle registers its module id', () => {
   assert.equal(typeof registration.factory, 'function')
 })
 
-const browser = registration.factory(fakeRequire())
-await check('bundle styles are injected as plugin-owned tags', () => {
-  const ids = document.styles.map((style) => style.dataset.pluginCss)
-  assert.ok(ids.includes('dsh-terminal-appearance/xterm.css'), 'xterm.css style')
-  assert.ok(ids.includes('dsh-terminal-appearance/app.css'), 'app.css style')
-  assert.ok(ids.includes('dsh-terminal-appearance/title.css'), 'title.css style')
-  for (const style of document.styles) assert.equal(style.dataset.plugin, 'dsh-terminal-appearance')
-  const appCss = document.styles.find((style) => style.dataset.pluginCss.endsWith('/app.css')).textContent
-  assert.match(appCss, /@font-face/u)
-  assert.match(appCss, /SymbolsNerdFontMono-Regular\.ttf/u)
-  assert.match(appCss, /DSH Nerd Font Symbols/u)
+const clientRequire = fakeRequire()
+const browser = registration.factory(clientRequire)
+await check('module load does not inject document styles', () => {
+  assert.equal(document.styles.length, 0)
+})
+
+await check('client source and factory do not depend on ui primitives', () => {
+  assert.ok(!read('src/client.js').includes('@deepseek-ai/dsh-client-ui-primitives'))
+  assert.ok(!read('lib/client.js').includes('@deepseek-ai/dsh-client-ui-primitives'))
+  assert.deepEqual(clientRequire.requested, ['react'])
 })
 
 await check('bundle exports the cordis face', () => {
@@ -250,6 +290,7 @@ const tabTypes = []
 const slotRegistrations = []
 const localeDictionaries = []
 const themeListeners = []
+const effects = []
 const themeSnapshot = {
   revision: 3,
   active: { id: 'dark', colorScheme: 'dark' },
@@ -257,8 +298,10 @@ const themeSnapshot = {
   fontFamilies: { text: '', code: '', terminal: '"JetBrains Mono"' },
 }
 const ctx = {
-  effect(fn) {
-    return fn()
+  effect(fn, label) {
+    const dispose = fn()
+    effects.push({ label, dispose })
+    return dispose
   },
   locale: {
     bind: (namespace) => (key) => `[${namespace}]${key}`,
@@ -302,6 +345,21 @@ const ctx = {
 
 browser.apply(ctx)
 
+await check('bundle styles are injected as plugin-owned tags', () => {
+  const ids = document.styles.map((style) => style.dataset.pluginCss)
+  assert.ok(ids.includes('dsh-terminal-appearance/xterm.css'), 'xterm.css style')
+  assert.ok(ids.includes('dsh-terminal-appearance/app.css'), 'app.css style')
+  assert.ok(ids.includes('dsh-terminal-appearance/title.css'), 'title.css style')
+  for (const style of document.styles) assert.equal(style.dataset.plugin, 'dsh-terminal-appearance')
+  const appCss = document.styles.find((style) => style.dataset.pluginCss.endsWith('/app.css')).textContent
+  assert.match(appCss, /@font-face/u)
+  assert.match(appCss, /SymbolsNerdFontMono-Regular\.ttf/u)
+  assert.ok(appCss.includes(expectedFontUrl), 'font URL must carry the content hash')
+  assert.match(appCss, /DSH Nerd Font Symbols/u)
+  assert.match(appCss, /\.dta_button\{/u)
+  assert.match(appCss, /\.dta_switch\{/u)
+})
+
 await check('registers the extension terminal tab type over the builtin kind', () => {
   assert.equal(tabTypes.length, 1)
   const definition = tabTypes[0]
@@ -315,6 +373,10 @@ await check('registers the extension terminal tab type over the builtin kind', (
   assert.equal(typeof definition.guide[0].title(), 'string')
   assert.equal(typeof definition.guide[0].description(), 'string')
   assert.equal(typeof definition.guide[0].icon, 'function')
+  const artwork = definition.guide[0].icon({ size: 24, className: 'dta_guideArtwork' })
+  assert.equal(artwork.type, 'svg')
+  assert.equal(artwork.props.width, 24)
+  assert.equal(artwork.props.className, 'dta_guideArtwork')
 })
 
 await check('registers the body, title and Settings → General seats', () => {
@@ -352,6 +414,38 @@ await check('registers matching zh/en locale dictionaries', () => {
   }
   assert.equal(dictionaries.zh.schemeDracula, 'Dracula')
   assert.equal(dictionaries.en.schemeGithubLight, 'GitHub Light')
+  assert.equal(typeof dictionaries.zh.xtermLoadFailed, 'string')
+  assert.equal(typeof dictionaries.en.xtermLoadFailed, 'string')
+})
+
+await check('apply() registers styles inside the plugin lifecycle and removes them on cleanup', () => {
+  const entry = effects.find(({ label }) => label === 'terminal-appearance: styles')
+  assert.ok(entry, 'style effect must be registered through ctx.effect')
+  assert.equal(typeof entry.dispose, 'function')
+  assert.equal(document.styles.length, 3)
+  entry.dispose()
+  assert.equal(document.styles.length, 0)
+  assert.equal(document.head.children.length, 0)
+  entry.dispose()
+  assert.equal(document.styles.length, 0)
+})
+
+await check('style registration replaces stale tags and keeps disposer ownership', () => {
+  const isolated = loadBundle('lib/client.js')
+  const api = isolated.registration.factory(fakeRequire())
+  assert.equal(isolated.document.styles.length, 0)
+  const disposeFirst = api.__test.registerStyles()
+  assert.equal(isolated.document.styles.length, 3)
+  const firstTags = [...isolated.document.styles]
+  const disposeSecond = api.__test.registerStyles()
+  assert.equal(isolated.document.styles.length, 3, 'registering again must not duplicate tags')
+  assert.notEqual(isolated.document.styles[0], firstTags[0], 'stale tags must be replaced')
+  disposeFirst()
+  assert.equal(isolated.document.styles.length, 3, 'a stale disposer must not remove current tags')
+  disposeSecond()
+  assert.equal(isolated.document.styles.length, 0)
+  disposeSecond()
+  assert.equal(isolated.document.styles.length, 0)
 })
 
 console.log('\n[3] pure helpers')
@@ -408,6 +502,36 @@ await check('buildTheme carries the full palette or the DSH-computed colors', ()
   assert.ok(theme.selectionBackground.startsWith('#'))
 })
 
+await check('self-owned button and switch keep accessible, token-styled markup', () => {
+  let clicks = 0
+  const button = internals.DtaButton({
+    variant: 'outline',
+    size: 'sm',
+    children: 'Retry',
+    onClick: () => {
+      clicks += 1
+    },
+  })
+  assert.equal(button.type, 'button')
+  assert.equal(button.props.type, 'button')
+  assert.equal(button.props.className, 'dta_button dta_button--outline dta_button--sm')
+  button.props.onClick()
+  assert.equal(clicks, 1)
+
+  const toggles = []
+  const toggle = internals.DtaSwitch({
+    checked: true,
+    label: 'Nerd Font icons',
+    onChange: (next) => toggles.push(next),
+  })
+  assert.equal(toggle.type, 'button')
+  assert.equal(toggle.props.role, 'switch')
+  assert.equal(toggle.props['aria-checked'], true)
+  assert.equal(toggle.props['aria-label'], 'Nerd Font icons')
+  toggle.props.onClick()
+  assert.deepEqual(toggles, [false])
+})
+
 console.log('\n[4] vendored xterm chunk')
 
 const chunk = loadBundle('lib/client.xterm.js')
@@ -425,7 +549,243 @@ await check('chunk exports a usable Terminal class', () => {
   }
 })
 
-console.log('\n[5] assets')
+await check('failed xterm loads reset the promise, reject malformed chunks and recover on retry', async () => {
+  const calls = []
+  clientRequire.async = async (specifier) => {
+    calls.push(specifier)
+    throw new Error('chunk unavailable')
+  }
+  await assert.rejects(internals.loadXterm(), /chunk unavailable/u)
+  await assert.rejects(internals.loadXterm(), /chunk unavailable/u)
+  assert.deepEqual(calls, ['./client.xterm.js', './client.xterm.js'])
+
+  clientRequire.async = async (specifier) => {
+    calls.push(specifier)
+    return {}
+  }
+  await assert.rejects(internals.loadXterm(), /Terminal constructor/u)
+  assert.equal(calls.length, 3)
+
+  const fakeXterm = { Terminal: function Terminal() {} }
+  clientRequire.async = async (specifier) => {
+    calls.push(specifier)
+    return fakeXterm
+  }
+  assert.equal(await internals.loadXterm(), fakeXterm)
+  assert.equal(calls.length, 4)
+  assert.equal(internals.loadXterm(), internals.loadXterm())
+  assert.equal(calls.length, 4, 'a successful chunk load is cached')
+  internals.resetXterm()
+})
+
+await check('xterm failure renders a localized error state with a retry action', () => {
+  assert.equal(internals.xtermErrorMessage(new Error('offline')), 'offline')
+  assert.equal(internals.xtermErrorMessage(''), 'unknown')
+  const retries = []
+  const t = (key, params) => (params === undefined ? key : `${key}:${params.message}`)
+  const tree = internals.renderXtermLoadError({
+    t,
+    error: new Error('chunk unavailable'),
+    onRetry: () => retries.push('retry'),
+  })
+  assert.equal(tree.type, 'div')
+  assert.equal(tree.props.role, 'alert')
+  const message = tree.props.children[0]
+  assert.equal(message.type, 'p')
+  assert.match(message.props.children, /xtermLoadFailed:chunk unavailable/u)
+  const button = tree.props.children[1]
+  assert.equal(button.type, internals.DtaButton)
+  assert.equal(button.props.children, 'retry')
+  assert.equal(typeof button.props.onClick, 'function')
+  button.props.onClick()
+  assert.deepEqual(retries, ['retry'])
+})
+
+console.log('\n[5] defensive private-API guards')
+
+const guarded = loadBundle('lib/client.js', {
+  getComputedStyle(node) {
+    if (node?.__throw === true) throw new Error('computed style unavailable')
+    const values = node?.__computed ?? {}
+    return {
+      color: values.color ?? '#ffffff',
+      backgroundColor: values.backgroundColor ?? '#000000',
+      getPropertyValue(property) {
+        return values[property] ?? ''
+      },
+    }
+  },
+})
+const guardedApi = guarded.registration.factory(fakeRequire())
+
+await check('proposeDimensions degrades safely on missing private fields', () => {
+  const { proposeDimensions } = guardedApi.__test
+  assert.equal(proposeDimensions(undefined), undefined)
+  assert.equal(proposeDimensions({}), undefined)
+  assert.equal(proposeDimensions({ element: null }), undefined)
+  assert.equal(proposeDimensions({ element: { parentElement: null } }), undefined)
+  assert.equal(proposeDimensions({ element: { parentElement: {} }, _core: undefined }), undefined)
+  assert.equal(
+    proposeDimensions({ element: { parentElement: {} }, _core: { _renderService: { dimensions: {} } } }),
+    undefined,
+  )
+  assert.equal(
+    proposeDimensions({
+      element: { parentElement: { __computed: { width: '100', height: '100' } } },
+      _core: { _renderService: { dimensions: { css: { cell: { width: 0, height: 20 } } } } },
+    }),
+    undefined,
+  )
+  assert.equal(
+    proposeDimensions({
+      element: {
+        parentElement: { __computed: { width: '100', height: '100' } },
+        __throw: true,
+      },
+      _core: { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 } } } } },
+    }),
+    undefined,
+    'throwing computed style must degrade to undefined',
+  )
+
+  const parent = { __computed: { width: '240', height: '120' } }
+  const element = {
+    parentElement: parent,
+    __computed: { 'padding-top': '4', 'padding-bottom': '4', 'padding-left': '8', 'padding-right': '8' },
+  }
+  const valid = {
+    element,
+    options: { scrollback: 1000 },
+    _core: { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 } } } } },
+  }
+  assert.deepEqual({ ...proposeDimensions(valid) }, { cols: 26, rows: 7 })
+  assert.deepEqual({ ...proposeDimensions({ ...valid, options: undefined }) }, { cols: 26, rows: 7 })
+})
+
+await check('fitScreen clamps sizes and tolerates fake terminals and models', () => {
+  const { fitScreen } = guardedApi.__test
+  const parent = { __computed: { width: '240', height: '120' } }
+  const element = {
+    parentElement: parent,
+    __computed: { 'padding-top': '4', 'padding-bottom': '4', 'padding-left': '8', 'padding-right': '8' },
+  }
+  const base = {
+    element,
+    options: { scrollback: 1000 },
+    _core: { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 } } } } },
+  }
+  const calls = []
+  const terminal = { ...base, resize: (cols, rows) => calls.push(['terminal', cols, rows]) }
+  const model = { resize: (cols, rows) => calls.push(['model', cols, rows]) }
+  fitScreen(terminal, { environment: { maxCols: 20, maxRows: 5 } }, model)
+  assert.deepEqual(calls, [
+    ['terminal', 20, 5],
+    ['model', 20, 5],
+  ])
+  assert.doesNotThrow(() => fitScreen(base, { environment: { maxCols: 20, maxRows: 5 } }, model))
+  assert.doesNotThrow(() => fitScreen(undefined, undefined, undefined))
+  assert.doesNotThrow(() => fitScreen(terminal, { environment: { maxCols: Number.NaN, maxRows: 5 } }, model))
+  assert.equal(calls.length, 2)
+})
+
+await check('cursor observation tolerates missing render hooks, nodes and scroll surface', () => {
+  const { observeTerminalCursor } = guardedApi.__test
+  assert.doesNotThrow(() => observeTerminalCursor(undefined, null, () => '#ffffff').dispose())
+  assert.doesNotThrow(() => observeTerminalCursor({}, {}, () => '#ffffff').dispose())
+
+  let render
+  const missingNodes = observeTerminalCursor(
+    {
+      onRender(callback) {
+        render = callback
+        return { dispose() {} }
+      },
+    },
+    { querySelector: () => null, style: { setProperty() {} } },
+    () => '#ffffff',
+  )
+  assert.doesNotThrow(() => render())
+  missingNodes.dispose()
+
+  const brokenCursor = observeTerminalCursor(
+    {
+      onRender(callback) {
+        render = callback
+        return { dispose() {} }
+      },
+    },
+    {
+      querySelector: (selector) => (selector === '.xterm-cursor' ? {} : null),
+      style: { setProperty() {} },
+    },
+    () => '#ffffff',
+  )
+  assert.doesNotThrow(() => render())
+  brokenCursor.dispose()
+
+  const classes = []
+  const cursor = {
+    classList: {
+      add: (name) => classes.push(`+${name}`),
+      remove: (name) => classes.push(`-${name}`),
+    },
+    __computed: { color: 'rgb(255, 255, 255)', backgroundColor: 'rgba(0, 0, 0, 0)' },
+  }
+  const props = {}
+  const host = {
+    querySelector: (selector) => (selector === '.xterm-cursor' ? cursor : null),
+    style: { setProperty: (name, value) => (props[name] = value) },
+  }
+  const handle = observeTerminalCursor(
+    {
+      onRender(callback) {
+        render = callback
+        return { dispose() {} }
+      },
+    },
+    host,
+    () => '#ffffff',
+  )
+  assert.doesNotThrow(() => render())
+  assert.deepEqual(classes, ['-xterm-cursor', '+xterm-cursor'])
+  assert.ok('--terminal-cursor' in props)
+  handle.dispose()
+})
+
+await check('tab title chip lookup tolerates missing or throwing closest()', () => {
+  const { findTabChip } = guardedApi.__test
+  assert.equal(findTabChip(undefined), null)
+  assert.equal(findTabChip({}), null)
+  assert.equal(
+    findTabChip({
+      closest() {
+        throw new Error('detached node')
+      },
+    }),
+    null,
+  )
+  const chip = { name: 'chip' }
+  let selector
+  const node = {
+    closest(value) {
+      selector = value
+      return chip
+    },
+  }
+  assert.equal(findTabChip(node), chip)
+  assert.match(selector, /\[data-dockkit-tab\]/u)
+  assert.match(selector, /\[data-dockkit-float-grip\]/u)
+})
+
+await check('buildTheme falls back when computed styles are unavailable', () => {
+  const { buildTheme } = guardedApi.__test
+  const theme = buildTheme(undefined, undefined)
+  assert.equal(theme.background, '#151517')
+  assert.equal(theme.foreground, '#e6e6e6')
+  assert.equal(theme.cursor, '#e6e6e6')
+})
+
+console.log('\n[6] assets and metadata')
 
 await check('font, license and report are shipped and consistent', () => {
   const font = readBuffer('assets/SymbolsNerdFontMono-Regular.ttf')
@@ -445,11 +805,45 @@ await check('font, license and report are shipped and consistent', () => {
   assert.ok(read('vendor/xterm.umd.js').includes('Terminal'))
 })
 
+await check('ships plugin metadata and an original self-contained icon', () => {
+  const manifest = JSON.parse(read('package.json'))
+  assert.equal(manifest.name, 'dsh-terminal-appearance')
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
+  assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
+  assert.equal(manifest.exports['./icon'], './icon.svg')
+  assert.ok(manifest.files.includes('locale/*.json'))
+  assert.ok(manifest.files.includes('icon.svg'))
+
+  const enMeta = JSON.parse(read('locale/en.json')).meta
+  const zhMeta = JSON.parse(read('locale/zh.json')).meta
+  for (const meta of [enMeta, zhMeta]) {
+    assert.equal(typeof meta.title, 'string')
+    assert.ok(meta.title.trim().length > 0)
+    assert.equal(typeof meta.description, 'string')
+    assert.ok(meta.description.trim().length > 0)
+  }
+  assert.match(enMeta.title, /terminal/iu)
+  assert.match(zhMeta.title, /终端/u)
+
+  const icon = read('icon.svg')
+  assert.ok(Buffer.byteLength(icon) < 256 * 1024)
+  assert.match(icon, /^<svg\s/u)
+  assert.match(icon, /viewBox="0 0 36 36"/u)
+  assert.match(icon, /role="img"/u)
+  assert.match(icon, /aria-label="Terminal appearance"/u)
+  assert.match(icon, /<title>/u)
+  assert.match(icon, /<desc>/u)
+  assert.ok(!/<script|<style|foreignObject|\son[a-z]+\s*=/iu.test(icon))
+})
+
 await check('generated entry inlines no placeholders and keeps the font route', () => {
   const generated = read('lib/client.js')
   assert.ok(!generated.includes('__COLOR_SCHEMES__'))
   assert.ok(!generated.includes('__XTERM_CSS__'))
+  assert.ok(!generated.includes('__NERD_FONT_HASH__'))
   assert.ok(generated.includes('/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'))
+  assert.ok(generated.includes(expectedFontUrl), 'font URL must carry the content sha256')
+  assert.equal(internals.NERD_FONT_URL, expectedFontUrl)
 })
 
 console.log(`\n${passed} checks passed\n`)

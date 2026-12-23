@@ -13,14 +13,14 @@
 > [访问令牌](https://docs.npmjs.com/about-access-tokens)、
 > [Trusted publishing](https://docs.npmjs.com/trusted-publishers)）。
 
-## 0. 当前状态（2026-12-23 已发布）
+## 0. 当前状态（2026-12-24 已发布）
 
 | 包名 | 当前 latest | npm 官方源 |
 |---|---|---|
-| `dsh-content-guard` | 0.5.2 | 已发布 |
-| `dsh-gitea-cli` | 0.1.1 | 已发布 |
-| `dsh-ssh-key-guard` | 0.5.2 | 已发布 |
-| `dsh-terminal-appearance` | 0.1.3 | 已发布 |
+| `dsh-content-guard` | 0.5.3 | 已发布 |
+| `dsh-gitea-cli` | 0.1.2 | 已发布 |
+| `dsh-ssh-key-guard` | 0.5.3 | 已发布 |
+| `dsh-terminal-appearance` | 0.1.4 | 已发布 |
 
 四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
@@ -95,14 +95,14 @@ node scripts/publish-npmjs.mjs
 如果只想手工发：
 
 ```bash
-npm publish ./dist/dsh-content-guard-0.5.2.tgz --registry https://registry.npmjs.org --access public
+npm publish ./dist/dsh-content-guard-0.5.3.tgz --registry https://registry.npmjs.org --access public
 ```
 
 ## 4. 发布后验证
 
 ```bash
 npm view dsh-content-guard version --registry https://registry.npmjs.org
-npm view dsh-content-guard@0.5.2 dsh --json --registry https://registry.npmjs.org
+npm view dsh-content-guard@0.5.3 dsh --json --registry https://registry.npmjs.org
 ```
 
 - 包页面：<https://www.npmjs.com/package/dsh-content-guard>
@@ -114,7 +114,7 @@ npm view dsh-content-guard@0.5.2 dsh --json --registry https://registry.npmjs.or
 npm 官方源是默认源，直接按包名安装即可：
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.5.2
+dsh plugin --profile web add dsh-content-guard@0.5.3
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名。

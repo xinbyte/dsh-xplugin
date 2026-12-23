@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,16 +36,23 @@ try {
   throw new Error(`assets/schemes.json is missing or invalid: ${error.message}`)
 }
 if (!Array.isArray(schemes) || schemes.length === 0) throw new Error('assets/schemes.json must be a non-empty array')
-if (!source.includes('__XTERM_CSS__') || !source.includes('__COLOR_SCHEMES__')) {
-  throw new Error('src/client.js is missing an injection placeholder (__XTERM_CSS__ / __COLOR_SCHEMES__)')
+const PLACEHOLDERS = ['__XTERM_CSS__', '__COLOR_SCHEMES__', '__NERD_FONT_HASH__']
+for (const placeholder of PLACEHOLDERS) {
+  if (!source.includes(placeholder)) {
+    throw new Error(`src/client.js is missing an injection placeholder (${placeholder})`)
+  }
 }
 
+const fontHash = createHash('sha256').update(readFileSync(join(root, 'assets/SymbolsNerdFontMono-Regular.ttf'))).digest('hex')
 source = source.replace('__COLOR_SCHEMES__', () => JSON.stringify(schemes))
 source = source.replace('__XTERM_CSS__', () => JSON.stringify(xtermCss))
-if (source.includes('__COLOR_SCHEMES__') || source.includes('__XTERM_CSS__')) {
+source = source.replace('__NERD_FONT_HASH__', () => fontHash)
+if (PLACEHOLDERS.some((placeholder) => source.includes(placeholder))) {
   throw new Error('src/client.js placeholder replacement left a placeholder behind')
 }
 write('lib/client.js', source)
 
-console.log(`built lib/client.js (${(source.length / 1024).toFixed(1)} KiB, ${schemes.length} schemes)`)
+console.log(
+  `built lib/client.js (${(source.length / 1024).toFixed(1)} KiB, ${schemes.length} schemes, font sha256 ${fontHash.slice(0, 12)})`,
+)
 console.log(`built lib/client.xterm.js (${(chunk.length / 1024).toFixed(1)} KiB)`)

@@ -27,14 +27,14 @@
 | `disabledDetectors` | `[]` | 关闭指定厂商检测器（如 `github-token`） |
 | `locale` | `zh` | 文案语言 |
 
-其余配置项（自定义规则、附件扫描上限、扫描范围等）见插件配置页。压缩与标题生成发生在 turn 之外，无法弹窗，默认跳过；如需强制拦截，设 `skipAuxiliaryCalls: false` 且 `mode: block`。
+其余配置项（自定义规则、附件扫描上限、扫描范围等）通过 profile 的 `cordis.patch.yml`（或插件配置文件）设置；本插件目前没有客户端配置页。自定义正则只做保守的静态检查（长度上限与嵌套量词）；像 `(a|aa)+` 这类重叠分支仍可能产生大量回溯，请避免编写复杂分支的正则。压缩与标题生成发生在 turn 之外，无法弹窗，默认跳过；如需强制拦截，设 `skipAuxiliaryCalls: false` 且 `mode: block`。
 
 授权默认一直等待人工确认：等待期间可中止会话/轮次（中止按取消处理，不发送请求）；只有在显式设置 `timeoutMs > 0` 时才会超时自动拒绝。
 
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.5.2
+dsh plugin --profile web add dsh-content-guard@0.5.3
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-content-guard`。

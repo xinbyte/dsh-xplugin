@@ -1,6 +1,6 @@
 # dsh-ssh-key-guard
 
-把 SSH 密钥安全规则注入每个 agent 的系统提示词（纯提示词）。规则文件为 `rules.md`，授权主机表从 `sshConfigPath` 的 `Host` 行解析。
+把 SSH 密钥安全规则注入每个 agent 的系统提示词（纯提示词）。规则文件为 `rules.md`，授权主机表从 `sshConfigPath` 的 `Host` 行解析（支持 `Include`）。
 
 启用插件时还会注册一个 runtime skill `ssh-agent-discovery`：它提供扫描本机正在运行的 ssh-agent、验证并提取可用 `SSH_AUTH_SOCK` 的脚本。插件停用后 skill 随之移除。
 
@@ -14,6 +14,23 @@
 | `rulesPath` | 包内 `rules.md` | 规则模板文件 |
 
 `allowedCommands` 与 `forceConfigPath` 可在插件详情页直接修改并实时生效。
+
+### 授权主机表、`Include` 与限制
+
+- 解析 `Host` 行的别名（同一行多个别名都会列出）；含 `*`、`?`、`!` 的通配 Host 行跳过（仍视为未授权）。
+- 支持 OpenSSH `Include`：一条指令可写多个路径，支持 `~` / `~/`、绝对路径与相对路径（相对路径相对于**包含该指令的配置文件所在目录**），以及 `*`、`?`、`[...]` 单段通配（`*`/`?` 不跨 `/`）；引号包裹的含空格路径可用。
+- 递归解析被包含文件；最终别名去重并按字符串稳定排序，最多 64 个。最多解析 64 个文件（含主配置）、嵌套深度最多 8 层；同一文件重复/循环包含按 `realpath` 去重跳过；缺失文件或空通配匹配静默忽略（不崩溃）。
+- 限制：不展开 `~user`（直接忽略）、环境变量或花括号；不解析 `Match` 条件、`HostName`/`User` 等参数，仅按字面 `Host` 别名授权；`#` 之后视为注释，路径里含 `#` 不支持。
+- `~` / `~/` 按 Node/DSH 的 home（`$HOME`）展开，可能与 OpenSSH 使用 passwd home 的展开结果不同；需要与 `ssh` 严格一致时请写绝对路径。
+- 渲染进提示词前会转义：别名用动态长度反引号围栏包裹，表格内 `|` 与 `\` 转义，换行/控制字符清理为单行，避免破坏 Markdown 表格或形成注入。
+
+### 规则与别名缓存
+
+`rulesPath`、`sshConfigPath` 及 `Include` 文件的文本按 `mtime`/`ctime`/`size`/`inode` 签名缓存，每次生成提示词前重新 `stat`：
+
+- 文件内容变化后缓存自动失效（无需重启）；文件被删除或不可读时立即回退，不返回过期缓存；文件修改后的 2 秒内不信任时间戳签名、每次直接重读，避免同一毫秒内等长覆写命中旧缓存；
+- 规则文件不可读时回退到 fail-safe 规则；SSH 配置缺失/不可读时显示「当前没有可用别名」；
+- `allowedCommands`、`forceConfigPath` 等 volatile 配置仍每次实时读取；模板占位符为单遍替换，SSH 配置/路径值里出现的 `{{...}}` 保持字面量，不会被二次展开。
 
 ### Skill：ssh-agent-discovery
 
@@ -40,7 +57,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-ssh-key-guard@0.5.2
+dsh plugin --profile web add dsh-ssh-key-guard@0.5.3
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-ssh-key-guard`。
@@ -51,4 +68,11 @@ dsh plugin --profile web add dsh-ssh-key-guard@0.5.2
 
 ```bash
 npm test
+```
+
+或仓库根目录：
+
+```bash
+node plugins/dsh-ssh-key-guard/test/verify.mjs
+node plugins/dsh-ssh-key-guard/test/client.test.mjs
 ```

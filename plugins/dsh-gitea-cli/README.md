@@ -18,6 +18,18 @@
 包声明了 `os: linux`、`cpu: x64` 和 `dsh.bundle.platforms: [linux]`：其它平台安装会被 npm/pnpm 拒绝，
 DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物与包声明后再支持。
 
+### 启动校验
+
+插件加载（`apply`）时会先校验内置 `gt`，校验通过后才注册官方 `gt` skill：
+
+- `bin/gt` 存在、是普通文件且可执行；
+- `bin/gt-version.json` 可读，包含非空 `version` 与合法 `sha256`；
+- `bin/gt` 的 SHA-256 与 `bin/gt-version.json` 中的 `sha256` 一致。
+
+任何一项失败都会通过 `ctx.logger.warn` 输出明确诊断并跳过 skill 注册（校验失败不抛同步异常），
+避免 Agent 拿到不可用的工具。每次加载都会对约 36 MB 的二进制计算一次 SHA-256，这是一次性的读取/哈希开销；
+如安装文件损坏，重新安装插件即可。
+
 ## 注入的 Skill：官方 gt
 
 插件启用时通过 DSH 的 `skills` 服务注册官方 `gt` skill；插件停用或卸载后 skill 随之移除。
@@ -28,7 +40,9 @@ DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物
 
 注册时的适配（不修改官方正文）：
 
-1. 解析 `SKILL.md` 的 YAML frontmatter，使用其中的官方 `description` 做模型路由，剥离 frontmatter 后保留正文。
+1. 解析 `SKILL.md` 的 YAML frontmatter（支持 BOM/CRLF、单/双引号转义、折叠 `>` 与字面 `|` 块、普通多行标量和注释），
+   使用其中的官方 `description` 做模型路由，剥离 frontmatter 后保留正文。frontmatter 格式异常、使用不支持的
+   flow 集合/嵌套结构或缺少有效 `description` 时不会退回兜底文案：会通过 `ctx.logger.warn` 输出告警并跳过注册。
 2. 在正文前加入 `skills/PLUGIN.md`：要求每次 `bash` 调用先执行
    `export PATH=<插件 bin 目录>:$PATH` 和 `export GITEA_CLI_NO_UPDATE_NOTIFIER=1`，这样官方正文中的
    `gt ...` 命令会直接命中内置二进制。前言同时禁止 `gt upgrade`、替换内置二进制和打印 token。
@@ -68,7 +82,7 @@ gt auth login --host https://gitea.example.org
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-gitea-cli@0.1.1
+dsh plugin --profile web add dsh-gitea-cli@0.1.2
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-gitea-cli`。包只支持 Linux x64。
@@ -84,3 +98,6 @@ npm test
 测试会校验：只注册一个官方 `gt` runtime skill、description 来自官方 frontmatter、官方正文与
 references 的 SHA-256 与来源清单一致、相对引用文件齐全、前言中的 PATH 使用当前安装目录并正确转义、
 内置二进制存在且可执行、版本与 SHA-256 正确，并运行 `gt --version` 和 `gt schema` 冒烟。
+加固回归测试还会使用临时目录和可注入路径验证：缺失、不可执行、哈希不匹配或版本元数据损坏的内置二进制会
+告警并跳过注册，合法二进制路径可正常注册；以及 BOM、引号、折叠/字面块、注释等合法 frontmatter 解析，
+和格式异常、缺少 `description` 时明确告警并跳过注册。
