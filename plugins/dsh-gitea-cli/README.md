@@ -68,14 +68,10 @@ gt auth login --host https://gitea.example.org
 ## 安装
 
 ```bash
-# npm 官方源（首发后可用）
 dsh plugin --profile web add dsh-gitea-cli@0.1.1
-
-# 自建 Gitea 的 tarball
-dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-gitea-cli/0.1.1/dsh-gitea-cli-0.1.1.tgz
 ```
 
-发布到 npm 官方源之前的安装方式见仓库根 README。
+宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-gitea-cli`。包只支持 Linux x64。
 
 ## 测试
 
