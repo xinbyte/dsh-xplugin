@@ -34,14 +34,10 @@
 ## 安装
 
 ```bash
-# npm 官方源（首发后可用）
 dsh plugin --profile web add dsh-content-guard@0.5.2
-
-# 自建 Gitea 的 tarball
-dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-content-guard/0.5.2/dsh-content-guard-0.5.2.tgz
 ```
 
-发布到 npm 官方源之前的安装方式见仓库根 README。
+宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-content-guard`。
 
 ## 测试
 
