@@ -3,7 +3,7 @@
 本文说明如何把 `dsh-xplugin` 里的插件发布到 <https://www.npmjs.com>（`registry.npmjs.org`），
 以及发布后 DSH 用户如何安装、更新。
 
-Gitea 内网源的发布流程见根目录 README 的「源码构建」一节；两套发布互不影响，
+自建 Gitea 源的发布流程见根目录 README 的「源码构建」一节；两套发布互不影响，
 可以同时存在。
 
 > npm 的发布认证在 2025–2026 年改过：经典 token 已于 2025-12-09 全部吊销，
@@ -13,18 +13,19 @@ Gitea 内网源的发布流程见根目录 README 的「源码构建」一节；
 > [访问令牌](https://docs.npmjs.com/about-access-tokens)、
 > [Trusted publishing](https://docs.npmjs.com/trusted-publishers)）。
 
-## 0. 当前状态（2026-12-14 核实）
+## 0. 当前状态（2026-12-23 核实）
 
 | 包名 | 版本 | npm 官方源 |
 |---|---|---|
-| `dsh-content-guard` | 0.5.1 | 未占用（404） |
-| `dsh-gitea-cli` | 0.1.0 | 未占用（404） |
-| `dsh-ssh-key-guard` | 0.5.1 | 未占用（404） |
-| `dsh-terminal-appearance` | 0.1.2 | 未占用（404） |
+| `dsh-content-guard` | 0.5.2 | 未占用（404） |
+| `dsh-gitea-cli` | 0.1.1 | 未占用（404） |
+| `dsh-ssh-key-guard` | 0.5.2 | 未占用（404） |
+| `dsh-terminal-appearance` | 0.1.3 | 未占用（404） |
 
 四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
-`keywords`，`--dry-run` 全绿。
+`keywords`，`--dry-run` 全绿。`dsh-gitea-cli` 仅支持 Linux x64（`os: linux`、`cpu: x64`、
+`dsh.bundle.platforms: [linux]`）；仓库和 Gitea 包均可在 `https://git.ixinb.com` 公网访问。
 
 ## 1. 一次性准备
 
@@ -92,14 +93,14 @@ node scripts/publish-npmjs.mjs
 如果只想手工发：
 
 ```bash
-npm publish ./dist/dsh-content-guard-0.5.1.tgz --registry https://registry.npmjs.org --access public
+npm publish ./dist/dsh-content-guard-0.5.2.tgz --registry https://registry.npmjs.org --access public
 ```
 
 ## 4. 发布后验证
 
 ```bash
 npm view dsh-content-guard version --registry https://registry.npmjs.org
-npm view dsh-content-guard@0.5.1 dsh --json --registry https://registry.npmjs.org
+npm view dsh-content-guard@0.5.2 dsh --json --registry https://registry.npmjs.org
 ```
 
 - 包页面：<https://www.npmjs.com/package/dsh-content-guard>
@@ -111,7 +112,7 @@ npm view dsh-content-guard@0.5.1 dsh --json --registry https://registry.npmjs.or
 npm 官方源是默认源，直接按包名安装即可：
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.5.1
+dsh plugin --profile web add dsh-content-guard@0.5.2
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名。
@@ -131,7 +132,7 @@ npm 现在的主推方案是 **Trusted publishing**（OIDC，无长期令牌）�
 GitHub-hosted GitHub Actions、GitLab.com shared runners、CircleCI cloud，
 自托管 runner 不在支持范围。
 
-本仓库目前在内网 Gitea，没有受支持的 OIDC 提供方，所以 CI 方案要么：
+本仓库托管在自建 Gitea（`https://git.ixinb.com/xinb/dsh-xplugin`，公开可读），没有受支持的 OIDC 提供方，所以 CI 方案要么：
 
 - 把仓库镜像到 GitHub 再用 Trusted publishing；或
 - 用有效期很短的 granular token（勾选 Bypass 2FA）存进 CI secret，

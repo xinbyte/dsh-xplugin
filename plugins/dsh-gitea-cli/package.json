@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitea-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "注入官方 gitea-cli 的 gt Skill（含 references），并在包内附带 gt 2.1.0 二进制（Linux amd64），无需另行安装。",
   "keywords": [
     "dsh",
@@ -37,15 +37,38 @@
   ],
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./cordis.patch.yml",
+      "platforms": [
+        "linux"
+      ]
     },
     "compatibility": {
-      "dsh": "^0.3.0-rc.2"
+      "dsh": "^0.3.0-rc.2",
+      "dshReleases": {
+        "0.3.0-rc.2": "compatible",
+        "0.3.0-rc.4": "compatible"
+      }
     }
   },
   "engines": {
     "node": ">=20",
     "dsh": "^0.3.0-rc.2"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://git.ixinb.com/xinb/dsh-xplugin.git",
+    "directory": "plugins/dsh-gitea-cli"
+  },
+  "homepage": "https://git.ixinb.com/xinb/dsh-xplugin",
+  "bugs": {
+    "url": "https://git.ixinb.com/xinb/dsh-xplugin/issues"
+  },
+  "author": "xinb",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ]
 }

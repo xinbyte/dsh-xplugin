@@ -14,8 +14,9 @@
 | SHA-256 | `9213ab0a6b955f92e8e5e6cbcff811c58d53762cac96e7a84c79061deb0c010d` |
 | 许可 | MIT，全文见 `assets/LICENSE-gitea-cli.txt` |
 
-二进制位于包的 `bin/gt`，版本与校验信息在 `bin/gt-version.json`。当前只内置 Linux amd64 版本；其它平台
-无法运行该二进制（会得到 `Exec format error`），需要用户自行安装对应平台的 `gt`，或等待插件补充对应产物。
+二进制位于包的 `bin/gt`，版本与校验信息在 `bin/gt-version.json`。当前只内置 Linux amd64 版本，
+包声明了 `os: linux`、`cpu: x64` 和 `dsh.bundle.platforms: [linux]`：其它平台安装会被 npm/pnpm 拒绝，
+DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物与包声明后再支持。
 
 ## 注入的 Skill：官方 gt
 
@@ -66,9 +67,19 @@ gt auth login --host https://gitea.example.org
 
 ## 安装
 
-从 Gitea Packages 安装，见根 README 的「安装」。
+```bash
+# npm 官方源（首发后可用）
+dsh plugin --profile web add dsh-gitea-cli@0.1.1
+
+# 自建 Gitea 的 tarball
+dsh plugin --profile web add https://git.ixinb.com/api/packages/xinb/generic/dsh-gitea-cli/0.1.1/dsh-gitea-cli-0.1.1.tgz
+```
+
+发布到 npm 官方源之前的安装方式见仓库根 README。
 
 ## 测试
+
+以下测试命令只在源码仓库内可用；npm 发布包不包含 `test/`。
 
 ```bash
 npm test
