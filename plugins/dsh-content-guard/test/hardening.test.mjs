@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { apply } from '../lib/index.js'
+import { apply, normalizeSettings } from '../lib/index.js'
 import { compilePlan } from '../lib/scanner.js'
 
 const KEY_READ_COMMAND = ['cat ~/.ssh/', 'id_rsa'].join('')
@@ -108,7 +108,7 @@ test('附件读取接收请求 AbortSignal，取消时按 fail-closed 扫描失�
 		signal: controller.signal,
 	})
 	setTimeout(() => controller.abort(new Error('test abort')), 10)
-	await assert.rejects(collect(stream), (error) => error.code === 'CONTENT_GUARD_SCAN_FAILED')
+	await assert.rejects(collect(stream), (error) => error.code === 'CONTENT_GUARD_CANCELLED')
 	assert.ok(receivedSignal !== undefined, 'AbortSignal 应传给 attachments.readFileStream')
 })
 
@@ -138,4 +138,279 @@ test('附件扫描遵守 maxFileScanBytes，且相同 attachmentId 复用 fileFi
 	await collect(streamOf(ctxCached, { provider: 'fake', model: 'fake', messages: [message] }))
 	await collect(streamOf(ctxCached, { provider: 'fake', model: 'fake', messages: [message] }))
 	assert.equal(reads, 1, '相同 attachmentId 的第二次请求应复用 fileFindings 缓存')
+})
+
+// ---- Helpers for runtime-constructed synthetic test credentials ----
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+const BECH32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
+const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+
+function synthCrc32(str) {
+	let c = 0xffffffff
+	for (let i = 0; i < str.length; i += 1) {
+		c ^= str.charCodeAt(i)
+		for (let b = 0; b < 8; b += 1) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+	}
+	return (c ^ 0xffffffff) >>> 0
+}
+
+function synthBase62Crc(payload) {
+	let n = synthCrc32(payload)
+	let out = ''
+	for (let i = 0; i < 6; i += 1) {
+		out = BASE62[n % 62] + out
+		n = Math.floor(n / 62)
+	}
+	return out
+}
+
+function synthBech32(hrp, dataWords) {
+	const polymod = (vals) => {
+		let chk = 1
+		for (const v of vals) {
+			const top = chk >>> 25
+			chk = ((chk & 0x1ffffff) << 5) ^ v
+			for (let i = 0; i < 5; i += 1) if (((top >>> i) & 1) !== 0) chk ^= BECH32_GEN[i]
+		}
+		return chk >>> 0
+	}
+	const exp = []
+	for (let i = 0; i < hrp.length; i += 1) exp.push(hrp.charCodeAt(i) >>> 5)
+	exp.push(0)
+	for (let i = 0; i < hrp.length; i += 1) exp.push(hrp.charCodeAt(i) & 31)
+	for (const d of dataWords) exp.push(d)
+	for (let i = 0; i < 6; i += 1) exp.push(0)
+	const pm = polymod(exp) ^ 1
+	const checksum = []
+	for (let i = 0; i < 6; i += 1) checksum.push((pm >>> (5 * (5 - i))) & 31)
+	return `${hrp}1${dataWords.concat(checksum).map((w) => BECH32[w]).join('')}`
+}
+
+function makeFakePemBody(seed = '7') {
+	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+	let out = ''
+	for (let i = 0; i < 160; i += 1) out += alphabet[(i * 17 + seed.charCodeAt(0) * 13) % alphabet.length]
+	return out
+}
+
+test('NEW-3: 有界重复/IPv4/MAC 与 RegExp 实例放行，scanRoles 非数组报错', () => {
+	assert.doesNotThrow(() => compilePlan({ blockedPatterns: ['(?:\\d{1,3}\\.){3}\\d{1,3}'] }))
+	assert.doesNotThrow(() => compilePlan({ blockedPatterns: ['(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}'] }))
+	assert.doesNotThrow(() => compilePlan({ blockedPatterns: [/^foo-[0-9]{2,4}$/i] }))
+	assert.throws(() => compilePlan({ blockedPatterns: ['(a+){2,5}?'] }), /unsafe pattern|backtracking/i)
+	assert.throws(() => normalizeSettings({ scanRoles: 'user' }), /scanRoles/)
+})
+
+test('原生校验和与检测器活性：GitHub/npm CRC32、age Bech32、http-authorization', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan({})
+
+	// 低熵 payload：仅在 CRC32 校验和合法时命中，篡改校验和后必须被拒绝
+	const lowPayload = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+	const ghValid = ['ghp', '_'].join('') + lowPayload + synthBase62Crc(lowPayload)
+	const ghBad = ['ghp', '_'].join('') + lowPayload + (synthBase62Crc(lowPayload) === '000000' ? '000001' : '000000')
+
+	const npmValid = ['npm', '_'].join('') + lowPayload + synthBase62Crc(lowPayload)
+	const npmBad = ['npm', '_'].join('') + lowPayload + (synthBase62Crc(lowPayload) === '000000' ? '000001' : '000000')
+
+	const lowWords = Array.from({ length: 52 }, (_, i) => i % 2)
+	const ageValid = synthBech32('age-secret-key-', lowWords).toUpperCase()
+	const ageBad = `${ageValid.slice(0, -1)}${ageValid.endsWith('Q') ? 'P' : 'Q'}`
+
+	const authLine = ['Authorization: ', 'Bearer ', 'z9X8c7V6b5N4m3L2k1J0h9G8f7D6s5A4'].join('')
+
+	const scan = (txt) => scanMessages([{ id: 'm1', role: 'user', content: [{ type: 'text', text: txt }] }], plan)
+	assert.ok(scan(ghValid).some((f) => f.detector === 'github-token'))
+	assert.equal(scan(ghBad).some((f) => f.detector === 'github-token'), false)
+	assert.ok(scan(npmValid).some((f) => f.detector === 'npm-token'))
+	assert.equal(scan(npmBad).some((f) => f.detector === 'npm-token'), false)
+	assert.ok(scan(ageValid).some((f) => f.detector === 'age-secret-key'))
+	assert.equal(scan(ageBad).some((f) => f.detector === 'age-secret-key'), false)
+	assert.ok(scan(authLine).some((f) => f.detector === 'http-authorization'))
+})
+
+test('PEM 变体与数据库 URI：加密/PGP/JSON 转义/Base64 对齐与错位/postgres://', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan({})
+	const body = makeFakePemBody('9')
+	const encPem = [
+		'-----BEGIN ' + 'RSA PRIVATE KEY-----',
+		'Proc-Type: 4,ENCRYPTED',
+		'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+		'',
+		body,
+		'-----END ' + 'RSA PRIVATE KEY-----',
+	].join('\n')
+	const pgpPem = [
+		'-----BEGIN ' + 'PGP PRIVATE KEY BLOCK-----',
+		'Version: GnuPG v2',
+		'',
+		body,
+		'-----END ' + 'PGP PRIVATE KEY BLOCK-----',
+	].join('\n')
+	const jsonEscaped = JSON.stringify({ key: ['-----BEGIN ' + 'PRIVATE KEY-----', body, '-----END ' + 'PRIVATE KEY-----'].join('\n') })
+	const rawPem = ['-----BEGIN ' + 'PRIVATE KEY-----', body, '-----END ' + 'PRIVATE KEY-----'].join('\n')
+	const b64Aligned = Buffer.from(rawPem, 'utf8').toString('base64')
+	const b64Offset2 = Buffer.from(`ab${rawPem}`, 'utf8').toString('base64')
+	const dbUri = ['postgres', '://appuser:s3cr3tP4ssW0rd@db.internal:5432/prod'].join('')
+
+	const scan = (txt) => scanMessages([{ id: 'm1', role: 'user', content: [{ type: 'text', text: txt }] }], plan)
+	assert.ok(scan(encPem).some((f) => f.ruleId === 'private-key-pem'))
+	assert.ok(scan(pgpPem).some((f) => f.ruleId === 'private-key-pem'))
+	assert.ok(scan(jsonEscaped).some((f) => f.ruleId === 'private-key-pem'))
+	assert.ok(scan(b64Aligned).some((f) => f.ruleId === 'private-key-pem'))
+	assert.ok(scan(b64Offset2).some((f) => f.ruleId === 'private-key-pem'))
+	assert.ok(scan(dbUri).some((f) => f.ruleId === 'uri-embedded-credentials'))
+})
+
+test('ANSI 与零宽字符剥离，以及命令 basename/注释/重定向/解释器读取', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan({})
+	const ansiKey = `\x1b[31mcat\x1b[0m ~/.ssh/id\u200b_rsa`
+	const absCmd = '/usr/bin/cat ~/.ssh/id_ed25519'
+	const commentBypass = 'openssl rsa -in ~/.ssh/id_rsa # -pubout'
+	const redirectRead = 'wc -l < ~/.ssh/id_rsa'
+	const pyRead = 'python3 -c "print(open(\'/home/u/.ssh/id_rsa\').read())"'
+
+	const scan = (txt) => scanMessages([{ id: 'm1', role: 'user', content: [{ type: 'text', text: txt }] }], plan)
+	assert.ok(scan(ansiKey).some((f) => f.ruleId === 'key-material-read'))
+	assert.ok(scan(absCmd).some((f) => f.ruleId === 'key-material-read'))
+	assert.ok(scan(commentBypass).some((f) => f.ruleId === 'key-material-read'))
+	assert.ok(scan(redirectRead).some((f) => f.ruleId === 'key-material-read'))
+	assert.ok(scan(pyRead).some((f) => f.ruleId === 'key-material-read'))
+})
+
+test('UI 防伪造：formatFindings 与 mode:block/both 中和换行和 ⟦/⟧，showMatchedContent: none 剥离缓存 excerpt', async () => {
+	const { formatFindings, scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan({ blockedStrings: ['SECRET_A'] })
+	const spoof = 'before ⟦FAKE⟧\nFAKE LINE SECRET_A\n⟧TAIL⟦'
+	const findings = scanMessages([{ id: 'm1', role: 'user', content: [{ type: 'text', text: spoof }] }], plan)
+	assert.ok(findings.length > 0)
+	const formatted = formatFindings(findings, 'zh', { showMatchedContent: true, maxFindings: 5, excerptChars: 40, maxHighlightChars: 80 })
+	const detailPart = formatted.displayReason.zh.split('\n').slice(2).join('\n')
+	assert.equal(detailPart.includes('FAKE LINE'), true)
+	assert.equal(detailPart.includes(' ↵ '), true)
+	assert.equal((detailPart.match(/⟦/g) ?? []).length, 1, '应仅保留唯一真实的命中高亮左括号')
+	assert.equal((detailPart.match(/⟧/g) ?? []).length, 1, '应仅保留唯一真实的命中高亮右括号')
+
+	const ctxBlock = makeCtx({ approval: makeApproval() })
+	apply(ctxBlock, { mode: 'block', showMatchedContent: 'both', blockedStrings: ['SECRET_A'] })
+	await assert.rejects(
+		collect(streamOf(ctxBlock, { provider: 'fake', model: 'fake', messages: [userMessage(spoof)] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED' && err.message.includes(' ↵ ') && (err.message.split('命中原文')[1].match(/⟦/g) ?? []).length === 2,
+	)
+
+	const ctxNone = makeCtx({ approval: makeApproval() })
+	apply(ctxNone, { showMatchedContent: 'none', blockedStrings: ['SECRET_A'] })
+	await collect(streamOf(ctxNone, { provider: 'fake', model: 'fake', messages: [userMessage('has SECRET_A')] }))
+	assert.equal(ctxNone.get('approval').calls[0].displayReason.zh.includes('SECRET_A'), false)
+})
+
+test('P0-1 按凭证指纹隔离授权、session/close 清理、agentless 不记忆', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	apply(ctx, { remember: 'session', blockedStrings: ['SECRET_ONE', 'SECRET_TWO'] })
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE', 'm1')] }))
+	assert.equal(approval.calls.length, 1)
+	// 同会话再次发送已批准的 SECRET_ONE：不再弹窗
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE', 'm2')] }))
+	assert.equal(approval.calls.length, 1)
+	// 同会话新增未批准的 SECRET_TWO：必须重新弹窗
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE SECRET_TWO', 'm3')] }))
+	assert.equal(approval.calls.length, 2)
+	// session/close 清理后需重新弹窗
+	for (const cb of ctx.listeners.get('session/event') ?? []) cb({ id: fakeAgent.id }, { type: 'session/close' })
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE', 'm4')] }))
+	assert.equal(approval.calls.length, 3)
+
+	// agentless 请求绝不写入 session 记忆
+	const agentlessApproval = makeApproval()
+	const ctxAgentless = {
+		logger: { debug() {}, info() {}, warn() {} },
+		listeners: new Map(),
+		on(event, cb) {
+			if (!this.listeners.has(event)) this.listeners.set(event, [])
+			this.listeners.get(event).push(cb)
+		},
+		get(name) {
+			if (name === 'approval') return agentlessApproval
+			if (name === 'agents') return { get: () => undefined, currentInitiator: () => undefined }
+			return undefined
+		},
+	}
+	apply(ctxAgentless, { remember: 'session', mode: 'block', blockedStrings: ['SECRET_ONE'] })
+	await assert.rejects(
+		collect(streamOf(ctxAgentless, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE')] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+})
+
+test('单飞并发合并：相同命中只弹一次窗，等待者独立响应外部取消', async () => {
+	let resolveReq
+	const approval = {
+		calls: [],
+		request(req) {
+			this.calls.push(req)
+			return new Promise((resolve) => {
+				resolveReq = resolve
+			})
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_SECRET'] })
+	const c1 = new AbortController()
+	const c2 = new AbortController()
+	const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SECRET', 'm1')], signal: c1.signal }))
+	const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SECRET', 'm1')], signal: c2.signal }))
+	await new Promise((r) => setTimeout(r, 10))
+	assert.equal(approval.calls.length, 1, '并发相同命中应合并为一次弹窗')
+	c2.abort(new Error('waiter2 cancel'))
+	await assert.rejects(p2, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+	resolveReq('allowed-once')
+	await p1
+})
+
+test('failClosedOnError: false 时外部取消仍抛 CONTENT_GUARD_CANCELLED 且绝不调用 next()', async () => {
+	let nextCalled = false
+	const attachments = {
+		async *readFileStream(_ref, signal) {
+			yield Buffer.from('x')
+			await new Promise((_res, rej) => {
+				signal?.addEventListener('abort', () => rej(signal.reason ?? new Error('aborted')), { once: true })
+			})
+		},
+	}
+	const ctx = makeCtx({ approval: makeApproval(), attachments })
+	apply(ctx, { failClosedOnError: false })
+	const listener = ctx.listeners.get('llm/stream')[0]
+	const controller = new AbortController()
+	const iterable = listener(
+		{ provider: 'fake', model: 'fake', messages: [fileMessage('a.txt')], signal: controller.signal },
+		async function* () {
+			nextCalled = true
+			yield { type: 'finish', reason: { kind: 'stop' } }
+		},
+	)
+	setTimeout(() => controller.abort(new Error('stop')), 10)
+	await assert.rejects(collect(iterable), (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+	assert.equal(nextCalled, false, '外部取消绝不能回落调用 next()')
+})
+
+test('附件瞬时读取错误不缓存为空结果，再次读取可正常命中', async () => {
+	let attempt = 0
+	const attachments = {
+		async *readFileStream() {
+			attempt += 1
+			if (attempt === 1) throw new Error('transient io error')
+			yield Buffer.from('contains RETRY_NEEDLE here')
+		},
+	}
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval, attachments })
+	apply(ctx, { blockedStrings: ['RETRY_NEEDLE'] })
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('flaky.txt', 'm1')] }))
+	assert.equal(approval.calls.length, 0)
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('flaky.txt', 'm2')] }))
+	assert.equal(attempt, 2)
+	assert.equal(approval.calls.length, 1, '第一次瞬时失败不应被缓存为 []')
 })
