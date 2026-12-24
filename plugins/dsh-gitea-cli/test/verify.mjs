@@ -457,6 +457,15 @@ try {
 	assert.equal(officialSource.slice(skillMeta.bodyOffset), parsed.body)
 
 	// --- v0.2.0: shim/gt 运行时护栏与大输出落盘 ---
+	const cliMetaPath = join(dirname(dirname(SKILL_PATH)), '..', 'lib', 'gt-cli-meta.json')
+	assert.ok(existsSync(cliMetaPath), '构建期应生成 lib/gt-cli-meta.json')
+	const cliMeta = JSON.parse(readFileSync(cliMetaPath, 'utf8'))
+	assert.equal(cliMeta.schemaVersion, 1, 'gt-cli-meta.json schemaVersion 应为 1')
+	assert.equal(cliMeta.binarySha256, actualHash, 'gt-cli-meta.json 应绑定内置 gt 的 SHA-256')
+	assert.ok(Object.keys(cliMeta.commands).length >= 370, 'gt-cli-meta.json 应完整覆盖 gt 2.1.0 命令树')
+	assert.equal(cliMeta.aliases['repo rm'], 'repo delete', '应包含 repo rm 别名映射')
+	assert.equal(cliMeta.aliases['pr new'], 'pr create', '应包含 pr new 别名映射')
+
 	accessSync(GT_SHIM_BINARY, constants.X_OK)
 	const { spawnSync } = await import('node:child_process')
 
@@ -490,30 +499,49 @@ try {
 		)
 	}
 
-	// 3) 阻止 -e / --editor / -w / --web / --interactive，但不得误判 `--body -w` 或 `issue create -a -w`
-	assert.equal(runShim(['issue', 'create', '-e', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' }).status, 2)
-	assert.equal(runShim(['pr', 'review', '-e', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status, 2)
+	// 3) 阻止 -e / --editor / -w / --web / --interactive / --select，但不得误判 `--body -w` 或带值短参数内联值
+	const blockedInteractiveCases = [
+		['issue', 'create', '-e', '--title', 'x'],
+		['pr', 'review', '-e', '3'],
+		['pr', 'review', '--comment', '--interactive', '3'],
+		['pr', 'review', '-a', '--interactive', '3'],
+		['pr', 'review', '-ae', '3'],
+		['issue', 'create', '-we', '--title', 'x'],
+		// Review #52: 跨命令布尔短选项 (-d/-f/-m)、三级子命令、别名、=value 组合与 --select
+		['pr', 'create', '-d', '--web'],
+		['pr', 'create', '-f', '--web'],
+		['pr', 'create', '-f', '-e'],
+		['pr', 'create', '-df', '--web'],
+		['pr', 'create', '-dfw'],
+		['pr', 'new', '-d', '--web'],
+		['pr', 'merge', '-m', '--interactive'],
+		['pr', 'merge', '-m', '-e'],
+		['pr', 'merge', '-me'],
+		['pr', 'review', 'create', '-e'],
+		['pr', 'review', '-ea=false', '3'],
+		['pr', 'diff', '3', '-we', '*.lock'],
+		['issue', 'list', '--select'],
+		['pr', 'ls', '--select'],
+	]
+	for (const blockedArgs of blockedInteractiveCases) {
+		assert.equal(
+			runShim(blockedArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			2,
+			`${blockedArgs.join(' ')} 必须被拦截为交互参数 (exit 2)`,
+		)
+	}
 	assert.equal(runShim(['issue', 'create', '--editor']).status, 2)
 	assert.equal(runShim(['pr', 'view', '--web']).status, 2)
 	assert.equal(runShim(['pr', 'view', '-w']).status, 2)
 	assert.equal(runShim(['issue', 'create', '--interactive']).status, 2)
-	assert.equal(
-		runShim(['pr', 'review', '--comment', '--interactive', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
-		2,
-		'`gt pr review --comment` 是布尔 flag，后面的 --interactive 必须被拦截',
-	)
-	assert.equal(
-		runShim(['pr', 'review', '-a', '--interactive', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
-		2,
-		'`gt pr review -a` 是布尔 --approve，后面的 --interactive 必须被拦截',
-	)
+
 	const bodyDashW = runShim(['issue', 'create', '--body', '-w'], { DSH_GT_REAL_BIN: '/bin/echo' })
 	assert.equal(bodyDashW.status, 0, '`--body -w` 的值位不应被误判为交互参数 -w')
 	assert.ok(bodyDashW.stdout.includes('--body -w'))
 	const assigneeDashW = runShim(['issue', 'create', '-a', '-w', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' })
 	assert.equal(assigneeDashW.status, 0, '`issue create -a` 的值位不应被误判为交互参数 -w')
 
-	// Review #51: 命令感知 -e/-w（放行筛选/排除参数）+ 组合短选项拦截（-ae/-we）+ 内联值防误判
+	// Review #51 & #52: 命令感知 -e/-w、未知/未收录带值短参数内联值、布尔 =false 与 help 子命令放行
 	for (const allowedArgs of [
 		['run', 'list', '-e', 'push'],
 		['run', 'ls', '-w', 'ci.yml'],
@@ -523,6 +551,19 @@ try {
 		['browse', '-w'],
 		['-R', 'owner/we', 'issue', 'list'],
 		['-Rowner/we', 'issue', 'list'],
+		['issue', 'create', '-pwe', '--title', 'x'],
+		['issue', 'list', '-Awe'],
+		['issue', 'list', '-Sweb'],
+		['issue', 'ls', '-Sweb'],
+		['pr', 'create', '-rwe'],
+		['pr', 'create', '-pwe'],
+		['pr', 'create', '-dpwe'],
+		['pr', 'create', '-dp', '--web'],
+		['pr', 'diff', '3', '-ew'],
+		['repo', 'deploy-key', 'add', '-w'],
+		['pr', 'view', '--web=false'],
+		['pr', 'review', '-ae=false', '3'],
+		['help', 'auth', 'token'],
 	]) {
 		assert.equal(
 			runShim(allowedArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
@@ -530,18 +571,8 @@ try {
 			`${allowedArgs.join(' ')} 不应被误拦为交互参数`,
 		)
 	}
-	assert.equal(
-		runShim(['pr', 'review', '-ae', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
-		2,
-		'`gt pr review -ae` 组合短选项必须被拦截',
-	)
-	assert.equal(
-		runShim(['issue', 'create', '-we', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
-		2,
-		'`gt issue create -we` 组合短选项必须被拦截',
-	)
 
-	// 4) 仅拦截不可逆删除（含前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
+	// 4) 仅拦截不可逆删除（含别名 repo rm / release rm 与前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
 	const mockGt = writeTemp(
 		'mock-gt.sh',
 		'#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "logs" ]; then\n  i=1; while [ $i -le 200 ]; do echo "log line $i payload-0123456789abcdef"; i=$((i+1)); done\n  exit 7\nfi\nif [ "$1" = "api" ] || [ "$3" = "api" ]; then\n  printf \'{"items":[\'; i=1; while [ $i -le 120 ]; do [ $i -gt 1 ] && printf ","; printf \'"item-%s"\' "$i"; i=$((i+1)); done; printf \']}\'\n  exit 0\nfi\necho "mock-ok:$*"\n',
@@ -549,7 +580,10 @@ try {
 	)
 	assert.equal(runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	assert.equal(runShim(['release', 'delete', 'v1'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['repo', 'rm', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['release', 'rm', 'v1'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	assert.equal(runShim(['--cwd', '/tmp', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--cwd', '/tmp', 'repo', 'rm', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	assert.equal(runShim(['--sudo', 'root', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	const allowedDel = runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_ALLOW_DELETE: '1' })
 	assert.equal(allowedDel.status, 0)

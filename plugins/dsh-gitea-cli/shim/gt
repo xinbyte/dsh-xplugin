@@ -7,6 +7,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	openSync,
+	readFileSync,
 	readdirSync,
 	unlinkSync,
 	writeSync,
@@ -19,97 +20,79 @@ const SHIM_DIR = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_REAL_BIN = resolve(SHIM_DIR, '..', 'bin', 'gt')
 const REAL_BIN = process.env.DSH_GT_REAL_BIN || DEFAULT_REAL_BIN
 
-// 对照 `gt help environment` 完整收录全局带值参数
-const GLOBAL_VALUE_FLAGS = new Set([
-	'-R',
-	'--repo',
-	'--host',
-	'--hostname',
-	'--user',
-	'--cwd',
-	'--sudo',
-	'--remote',
-	'--json',
-	'-q',
-	'--jq',
-	'--csv',
-	'--template',
-	'--config',
-	'-C',
-	'--token',
-	'-L',
-	'--limit',
-	'--page',
-])
+const CLI_META_PATH = resolve(SHIM_DIR, '..', 'lib', 'gt-cli-meta.json')
 
-// 常见子命令带值参数，避免参数值（如 `--body -w`）被误判为交互 flag
-const COMMAND_VALUE_FLAGS = new Set([
-	'-b',
-	'--body',
-	'-F',
-	'--body-file',
-	'-t',
-	'--title',
-	'-m',
-	'--message',
-	'-f',
-	'--field',
-	'-H',
-	'--header',
-	'-X',
-	'--method',
-	'-d',
-	'--data',
-	'-l',
-	'--label',
-	'--assignee',
-	'-B',
-	'--base',
-	'--head',
-	'-o',
-	'--output',
-	'--name',
-	'--tag',
-	'--target',
-	'--notes',
-	'--notes-file',
-	'--search',
-	'--state',
-	'--sort',
-	'--order',
-	'--input',
-	'--file',
-])
+const FALSY_BOOL_VALUES = new Set(['0', 'f', 'F', 'false', 'FALSE', 'False'])
+const ALWAYS_INTERACTIVE_LONG_FLAGS = new Set(['--editor', '--web', '--interactive', '--select'])
 
-// 基于内置 gt 2.1.0 全量 `--help` 核对：区分 `-e`/`-w` 是筛选/排除带值参数还是交互 `--editor`/`--web`
-const VALUE_E_COMMANDS = new Set(['run list', 'run ls', 'pr diff', 'commit diff'])
-const VALUE_W_COMMANDS = new Set(['run list', 'run ls'])
-const NON_WEB_W_COMMANDS = new Set(['browse'])
-
-function commandPairOf(positionals) {
-	const cmd1 = (positionals[0] ?? '').toLowerCase()
-	const cmd2 = (positionals[1] ?? '').toLowerCase()
-	const pair = cmd2 ? `${cmd1} ${cmd2}` : cmd1
-	return { cmd1, cmd2, pair }
+const FALLBACK_CLI_META = {
+	globalFlags: {
+		v: ['-R', '--csv', '--cwd', '--host', '--jq', '--json', '-q', '--remote', '--repo', '--sudo', '--template', '--user'],
+		b: ['--debug', '-h', '--help', '--interactive', '--no-input', '--version', '-y', '--yes'],
+		i: ['--interactive'],
+	},
+	aliases: {
+		'repo rm': 'repo delete',
+		'release rm': 'release delete',
+	},
+	commands: {
+		auth: {},
+		'auth token': {},
+		repo: {},
+		'repo delete': {},
+		release: {},
+		'release delete': {},
+		run: {},
+		'run logs': {},
+		pr: {},
+		'pr diff': {},
+		'pr view': {},
+		issue: {},
+		'issue view': {},
+		api: {},
+	},
 }
 
-function takesNextValue(flag, positionals) {
-	if (GLOBAL_VALUE_FLAGS.has(flag) || COMMAND_VALUE_FLAGS.has(flag)) return true
-	const { pair } = commandPairOf(positionals)
-	if (flag === '-a') {
-		// `gt pr review -a` 表示布尔 `--approve`，而 `gt issue create -a <user>` 表示 `--assignee`
-		return pair !== 'pr review'
+function loadCliMeta() {
+	try {
+		const raw = JSON.parse(readFileSync(CLI_META_PATH, 'utf8'))
+		if (
+			raw &&
+			raw.schemaVersion === 1 &&
+			raw.globalFlags &&
+			raw.aliases &&
+			raw.commands &&
+			typeof raw.commands === 'object'
+		) {
+			return raw
+		}
+	} catch {
+		// Fallback for unbuilt source checkouts
 	}
-	if (flag === '-e') return VALUE_E_COMMANDS.has(pair)
-	if (flag === '-w') return VALUE_W_COMMANDS.has(pair)
-	return false
+	return FALLBACK_CLI_META
 }
 
-function isInteractiveShortChar(ch, positionals) {
-	const { cmd1, pair } = commandPairOf(positionals)
-	if (ch === 'e') return !VALUE_E_COMMANDS.has(pair)
-	if (ch === 'w') return !VALUE_W_COMMANDS.has(pair) && !NON_WEB_W_COMMANDS.has(cmd1)
-	return false
+const CLI_META = loadCliMeta()
+const GLOBAL_VALUE_FLAGS = new Set(CLI_META.globalFlags.v ?? [])
+const GLOBAL_BOOL_FLAGS = new Set(CLI_META.globalFlags.b ?? [])
+const GLOBAL_INTERACTIVE_FLAGS = new Set(CLI_META.globalFlags.i ?? [])
+
+function classifyFlag(flag, canonicalCmd, isKnownCommand) {
+	if (isKnownCommand && Object.hasOwn(CLI_META.commands, canonicalCmd)) {
+		const cmdEntry = CLI_META.commands[canonicalCmd]
+		if (cmdEntry.v?.includes(flag)) return { kind: 'value', interactive: false }
+		if (cmdEntry.b?.includes(flag)) {
+			return { kind: 'bool', interactive: Boolean(cmdEntry.i?.includes(flag)) }
+		}
+	}
+	if (GLOBAL_VALUE_FLAGS.has(flag)) return { kind: 'value', interactive: false }
+	if (GLOBAL_BOOL_FLAGS.has(flag)) {
+		return { kind: 'bool', interactive: GLOBAL_INTERACTIVE_FLAGS.has(flag) }
+	}
+	if (flag.startsWith('--') && ALWAYS_INTERACTIVE_LONG_FLAGS.has(flag)) {
+		return { kind: 'bool', interactive: true }
+	}
+	return { kind: 'unknown', interactive: false }
 }
 
 const OFFLOAD_COMMANDS = new Set([
@@ -130,7 +113,9 @@ const SPOOL_MAX_FILES = 32
 const SPOOL_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 
 function extractPolicyInfo(rawArgs) {
-	const positionals = []
+	let canonicalCmd = ''
+	let subcommandResolved = false
+	let isKnownCommand = true
 	const forwardedArgs = []
 	let rawFull = false
 	let hasJsonOrJq = false
@@ -146,29 +131,61 @@ function extractPolicyInfo(rawArgs) {
 			rawFull = true
 			continue
 		}
-		const eqIdx = arg.indexOf('=')
-		const flagName = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg
-		const isFlag = arg.startsWith('-') && arg !== '-'
+		if (arg.startsWith('-') && arg !== '-') {
+			if (arg.startsWith('--')) {
+				const eqIdx = arg.indexOf('=')
+				const hasEq = eqIdx >= 0
+				const flagName = hasEq ? arg.slice(0, eqIdx) : arg
+				const eqVal = hasEq ? arg.slice(eqIdx + 1) : ''
 
-		if (isFlag) {
-			const isShortCluster = !arg.startsWith('--') && eqIdx < 0 && arg.length > 2 && /^-[A-Za-z]/.test(arg)
-			if (isShortCluster) {
-				const chars = arg.slice(1)
-				let consumeNext = false
-				for (let idx = 0; idx < chars.length; idx += 1) {
-					const ch = chars[idx]
-					const shortFlag = `-${ch}`
-					if (ch === 'q') {
-						hasJsonOrJq = true
-						break
+				if (flagName === '--json' || flagName === '--jq') {
+					hasJsonOrJq = true
+				}
+				const cls = classifyFlag(flagName, canonicalCmd, isKnownCommand)
+				if (cls.kind === 'value') {
+					forwardedArgs.push(arg)
+					if (!hasEq && i + 1 < rawArgs.length) {
+						i += 1
+						forwardedArgs.push(rawArgs[i])
 					}
-					if (takesNextValue(shortFlag, positionals)) {
-						// 若带值短参数处于组合末尾且没有内联值，消费下一个 argv；否则余下字符都是它的值
-						if (idx === chars.length - 1) consumeNext = true
-						break
-					}
-					if (isInteractiveShortChar(ch, positionals)) {
+				} else {
+					if (cls.interactive && (!hasEq || !FALSY_BOOL_VALUES.has(eqVal))) {
 						hasInteractiveFlag = true
+					}
+					forwardedArgs.push(arg)
+				}
+				continue
+			}
+
+			if (/^-[A-Za-z0-9]/.test(arg)) {
+				const body = arg.slice(1)
+				let consumeNext = false
+				for (let idx = 0; idx < body.length; idx += 1) {
+					const ch = body[idx]
+					if (ch === '=') break
+					const shortFlag = `-${ch}`
+					if (shortFlag === '-q') {
+						hasJsonOrJq = true
+					}
+					const cls = classifyFlag(shortFlag, canonicalCmd, isKnownCommand)
+					if (cls.kind === 'value') {
+						if (idx === body.length - 1) consumeNext = true
+						break
+					}
+					if (cls.kind === 'bool') {
+						if (body[idx + 1] === '=') {
+							const eqVal = body.slice(idx + 2)
+							if (cls.interactive && !FALSY_BOOL_VALUES.has(eqVal)) {
+								hasInteractiveFlag = true
+							}
+							break
+						}
+						if (cls.interactive) {
+							hasInteractiveFlag = true
+						}
+					} else {
+						// 未知/扩展短参数：停止向内联值中扫描，避免误判
+						break
 					}
 				}
 				forwardedArgs.push(arg)
@@ -179,29 +196,27 @@ function extractPolicyInfo(rawArgs) {
 				continue
 			}
 
-			if (flagName === '--editor' || flagName === '--web' || flagName === '--interactive') {
-				hasInteractiveFlag = true
-			} else if (flagName === '-e' || flagName === '-w') {
-				if (isInteractiveShortChar(flagName[1], positionals)) {
-					hasInteractiveFlag = true
-				}
-			}
-			if (flagName === '--json' || flagName === '--jq' || flagName === '-q') {
-				hasJsonOrJq = true
-			}
+			// 其它 `-...`（如负数参数）按位置参数透传
 			forwardedArgs.push(arg)
-			if (eqIdx < 0 && takesNextValue(flagName, positionals) && i + 1 < rawArgs.length) {
-				i += 1
-				forwardedArgs.push(rawArgs[i])
-			}
 			continue
 		}
+
 		forwardedArgs.push(arg)
-		positionals.push(arg)
+		if (!subcommandResolved) {
+			const candidate = canonicalCmd ? `${canonicalCmd} ${arg}` : arg
+			const resolved = Object.hasOwn(CLI_META.aliases, candidate)
+				? CLI_META.aliases[candidate]
+				: candidate
+			if (Object.hasOwn(CLI_META.commands, resolved)) {
+				canonicalCmd = resolved
+			} else {
+				subcommandResolved = true
+				if (canonicalCmd === '') isKnownCommand = false
+			}
+		}
 	}
 
-	const { cmd1, cmd2, pair } = commandPairOf(positionals)
-	return { cmd1, cmd2, pair, forwardedArgs, rawFull, hasJsonOrJq, hasInteractiveFlag }
+	return { canonicalCmd, forwardedArgs, rawFull, hasJsonOrJq, hasInteractiveFlag }
 }
 
 function parseMaxBytes(envVal, fallback) {
@@ -317,25 +332,25 @@ function main() {
 	const info = extractPolicyInfo(process.argv.slice(2))
 
 	// 1) 硬禁明文凭据导出
-	if (info.cmd1 === 'auth' && info.cmd2 === 'token') {
+	if (info.canonicalCmd === 'auth token') {
 		process.stderr.write(
 			'dsh-gitea-cli shim: 已阻止 `gt auth token`（禁止向模型或 stdout 导出明文凭据）。如需检查登录状态请使用 `gt auth status --no-input --json host,user,credential_available,verified`。\n',
 		)
 		process.exit(4)
 	}
 
-	// 2) 阻止交互式编辑器 / 浏览器弹窗卡死
+	// 2) 阻止交互式编辑器 / 浏览器弹窗 / TUI 选择器卡死
 	if (info.hasInteractiveFlag && process.env.DSH_GT_ALLOW_INTERACTIVE !== '1') {
 		process.stderr.write(
-			'dsh-gitea-cli shim: 已阻止 `-e` / `--editor` / `-w` / `--web` / `--interactive` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
+			'dsh-gitea-cli shim: 已阻止 `-e` / `--editor` / `-w` / `--web` / `--interactive` / `--select` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
 		)
 		process.exit(2)
 	}
 
 	// 3) 仅拦截不可逆删除（读/评/建 PR/查 CI 全部无感直通）
-	if ((info.pair === 'repo delete' || info.pair === 'release delete') && process.env.DSH_GT_ALLOW_DELETE !== '1') {
+	if ((info.canonicalCmd === 'repo delete' || info.canonicalCmd === 'release delete') && process.env.DSH_GT_ALLOW_DELETE !== '1') {
 		process.stderr.write(
-			`dsh-gitea-cli shim: 已拦截不可逆删除操作 \`gt ${info.pair}\`。请在用户明确确认后设置 \`DSH_GT_ALLOW_DELETE=1\` 再执行。\n`,
+			`dsh-gitea-cli shim: 已拦截不可逆删除操作 \`gt ${info.canonicalCmd}\`。请在用户明确确认后设置 \`DSH_GT_ALLOW_DELETE=1\` 再执行。\n`,
 		)
 		process.exit(2)
 	}
@@ -344,7 +359,7 @@ function main() {
 	const shouldConsiderOffload =
 		!process.stdout.isTTY &&
 		!info.rawFull &&
-		(OFFLOAD_COMMANDS.has(info.pair) || OFFLOAD_COMMANDS.has(info.cmd1))
+		OFFLOAD_COMMANDS.has(info.canonicalCmd)
 
 	const maxBytes = info.hasJsonOrJq
 		? parseMaxBytes(process.env.DSH_GT_MAX_JSON_BYTES, DEFAULT_MAX_JSON_BYTES)
