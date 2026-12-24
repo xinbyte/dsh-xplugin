@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "SSH Key Safety Rules",
-    "description": "Injects SSH key safety rules into the system prompt."
+    "description": "Injects concise ssh_config-centered SSH key safety rules and maintains a stable ssh-agent symlink."
   }
 }

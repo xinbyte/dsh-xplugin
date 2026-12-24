@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse as parsePath, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
+import { createAgentLinkManager, defaultAgentLinkPath } from './agent-probe.js'
 
 export const name = 'ssh-key-guard'
 
@@ -152,6 +153,7 @@ function normalizeCommands(value) {
 
 export function apply(ctx, config = {}) {
 	const settings = normalizeConfig(config)
+	const agentLink = createAgentLinkManager({ linkPath: defaultAgentLinkPath() })
 	ctx.effect(
 		() =>
 			ctx.systemPrompt.section({
@@ -159,12 +161,19 @@ export function apply(ctx, config = {}) {
 				order: SECTION_ORDER,
 
 				interpolate: false,
-				text: () => renderRules(settings),
+				text: () => renderRules(settings, agentLink),
 			}),
 		'ssh-key-guard.section()',
 	)
 	ctx.effect(
-		() => registerAgentSkill(ctx),
+		() => {
+			agentLink.refresh().catch(() => {})
+			const disposeSkill = registerAgentSkill(ctx)
+			return () => {
+				disposeSkill?.()
+				agentLink.dispose()
+			}
+		},
 		'ssh-key-guard: ssh-agent skill',
 	)
 }
@@ -192,7 +201,7 @@ function effectiveSshConfigPath(settings, live) {
 	return live.forceConfigPath || DEFAULT_SSH_CONFIG_PATH
 }
 
-function renderRules(settings) {
+function renderRules(settings, agentLink) {
 	let live
 	try {
 		live = readLiveSettings(settings)
@@ -201,16 +210,18 @@ function renderRules(settings) {
 	}
 	const sshConfigPath = effectiveSshConfigPath(settings, live)
 	const template = readCachedText(settings.rulesPath)
+	const inspection = inspectSshConfig(sshConfigPath)
+	const agentSnapshot = live.forceConfigPath !== '' && agentLink ? agentLink.getSnapshot() : null
 	if (template === null) {
-		return fallbackRules(settings, live)
+		return fallbackRules(settings, live, inspection, agentSnapshot)
 	}
 	const replacements = {
 		'{{COMMANDS}}': formatCommands(live.commands),
 		'{{COMMAND_EXAMPLES}}': commandExamples(live.commands),
 		'{{FORCE_CONFIG_NOTE}}': forceConfigNote(live.forceConfigPath, live.commands),
-		'{{SSH_AGENT_NOTE}}': sshAgentNote(live.forceConfigPath),
+		'{{SSH_AGENT_NOTE}}': sshAgentNote(live.forceConfigPath, inspection, agentSnapshot),
 		'{{SSH_CONFIG_PATH}}': formatCodeSpan(sshConfigPath),
-		'{{ALIASES}}': aliasTable(sshConfigPath, live.commands),
+		'{{ALIASES}}': aliasTable(sshConfigPath, live.commands, inspection.aliases),
 	}
 
 	// 单遍替换：配置/路径值里出现的 {{...}} 保持字面量，不会被已替换内容再次展开。
@@ -220,19 +231,21 @@ function renderRules(settings) {
 	})
 }
 
-function fallbackRules(settings, live) {
+function fallbackRules(settings, live, inspection, agentSnapshot) {
 	const flagNote = live.forceConfigPath === '' ? '（`-F` 一律禁止）' : `（\`-F\` 只允许 ${formatCodeSpan(live.forceConfigPath)}）`
+	const linkHint = agentSnapshot?.linkPath || defaultAgentLinkPath()
 	const agentNote =
 		live.forceConfigPath === ''
 			? ''
-			: '\n- 认证走 ssh-agent：不要假设 `SSH_AUTH_SOCK` 已设置或仍然有效；先加载 `ssh-agent-discovery` skill 扫描正在运行的 ssh-agent 并提取 socket；同一次 bash 调用内用 `SSH_AUTH_SOCK=<路径>` 执行远程命令；不要读取/导出私钥，不要执行 `ssh-add`（`ssh-add -l` 探测例外，输出必须丢弃）。'
+			: inspection?.hasIdentityAgent
+				? `\n- 认证走 ssh-agent（\`ssh_config\` 已配置 \`IdentityAgent ${sanitizeInlineText(inspection.identityAgent)}\`，可直接远程访问；失败时再加载 \`ssh-agent-discovery\` skill 排查）。`
+				: `\n- 认证走 ssh-agent：优先使用插件维护的固定 socket 软链 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkHint}`)}（与远程命令放在同一次 bash 调用中）；失败时再加载 \`ssh-agent-discovery\` skill 排查。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
 	return `# 安全规则缺失（fail-safe）
 
 SSH 密钥安全规则文件当前不可读（${formatCodeSpan(settings.rulesPath)}）。在规则恢复前：
 
 - 禁止读取 \`~/.ssh\` 下的任何文件，禁止把密钥内容写入任何位置；
 - 除 ${formatCommands(live.commands)} 访问「授权主机」表中的别名外，禁止任何远程访问${flagNote}；无法确认别名时停止；${agentNote}
-- 用户明确、具体授权时，可按 R2 例外使用 HTTP access key / API token 访问指定服务；不得读取/传递 \`~/.ssh\`、私钥或证书，不得把私钥当作 HTTP 凭据；\`ssh\` / \`scp\` / \`sftp\` 的授权主机与 \`-F\` 限制不变。
 - 停止并向用户报告「SSH 安全规则文件缺失」。
 `
 }
@@ -284,19 +297,30 @@ function forceConfigExample(command, forceConfigPath) {
 	return formatCodeSpan(`${command} -F ${forceConfigPath} ...`)
 }
 
-function sshAgentNote(forceConfigPath) {
+function sshAgentNote(forceConfigPath, inspection, agentSnapshot) {
 	if (forceConfigPath === '') return ''
+	const statusLine =
+		agentSnapshot?.status === 'idle'
+			? '\n- 当前检测到的 ssh-agent 暂无已加载身份，如认证失败请用户在其终端执行 `ssh-add`。'
+			: agentSnapshot?.status === 'missing'
+				? '\n- 当前未检测到活跃的 ssh-agent socket，如认证失败请用户在其终端执行 `eval $(ssh-agent) && ssh-add`。'
+				: ''
+	if (inspection?.hasIdentityAgent === true) {
+		return [
+			`远程认证由 \`ssh_config\` 的 \`IdentityAgent\`（${formatCodeSpan(inspection.identityAgent)}）直接托管：无需设置 \`SSH_AUTH_SOCK\`，直接执行 \`-F\` 命令即可。`,
+			'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令；认证失败时再加载 `ssh-agent-discovery` skill 排查。',
+		].join('\n') + statusLine
+	}
+	const linkPath = agentSnapshot?.linkPath || defaultAgentLinkPath()
 	return [
-		'远程认证使用 ssh-agent 的 socket：**不要假设**环境变量 `SSH_AUTH_SOCK` 已设置或仍然有效。',
-		'需要认证时，先加载 `ssh-agent-discovery` skill，按其中的脚本扫描本机正在运行的 ssh-agent，验证并提取可用的 socket 路径。',
-		'每次 `bash` 调用都是新 shell：把 socket 与远程命令放在同一次调用里，或在命令前显式加 `SSH_AUTH_SOCK=<路径>`；单独 `export` 不会跨调用保留。',
-		'只允许用 `ssh-add -l`（输出丢弃、只看退出码）探测 socket；不要读取、复制、粘贴或导出任何私钥或证书内容，也不要用 `-i` / `-o IdentityFile=` 代替。',
-		'不要在 agent 内执行其它 `ssh-add` 子命令、`ssh-keygen` 或读取密钥文件；找不到可用 socket 或认证失败时停止，并请用户在其自己的终端处理（例如 `eval $(ssh-agent) && ssh-add`）。',
-	].join('\n')
+		`远程认证使用插件自动维护的固定 ssh-agent 软链：${formatCodeSpan(linkPath)}（该路径在 ssh-agent 重启后保持不变；不修改宿主 \`process.env\`）。`,
+		`每次 \`bash\` 调用都是新 shell：在远程命令前直接加 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkPath}`)}（同一次调用内执行），不需要再手动扫描进程。`,
+		'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令（仅允许 `ssh-add -l >/dev/null 2>&1` 探测退出码）；仅当固定软链认证失败时再加载 `ssh-agent-discovery` skill 应急排查。',
+	].join('\n') + statusLine
 }
 
-function aliasTable(sshConfigPath, commands) {
-	const aliases = discoverAliases(sshConfigPath)
+function aliasTable(sshConfigPath, commands, precomputedAliases) {
+	const aliases = Array.isArray(precomputedAliases) ? precomputedAliases : discoverAliases(sshConfigPath)
 	const allowed = commands.join(' / ')
 	if (aliases.length === 0) {
 		return `_（${formatCodeSpan(sshConfigPath)} 中当前没有可用别名：任何远程访问都必须先停止并请用户授权。）_`
@@ -384,6 +408,51 @@ function readCachedText(filePath) {
 	return content
 }
 
+function stripUnquotedComment(raw) {
+	let quote = null
+	for (let i = 0; i < raw.length; i += 1) {
+		const char = raw[i]
+		if (quote !== null) {
+			if (char === '\\' && quote === '"' && i + 1 < raw.length) {
+				i += 1
+				continue
+			}
+			if (char === quote) quote = null
+			continue
+		}
+		if (char === '"' || char === "'") {
+			quote = char
+			continue
+		}
+		if (char === '#') return raw.slice(0, i)
+	}
+	return raw
+}
+
+function parseDirective(line) {
+	const match = /^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.+)$/.exec(line)
+	if (match === null) return null
+	return { key: match[1].toLowerCase(), value: match[2].trim() }
+}
+
+function extractMatchHosts(value) {
+	const args = splitQuotedArgs(value)
+	const hosts = []
+	for (let i = 0; i < args.length; i += 1) {
+		const token = args[i].toLowerCase()
+		if (token === 'host' && i + 1 < args.length) {
+			const patterns = args[i + 1].split(',')
+			for (const part of patterns) {
+				const trimmed = part.trim()
+				if (trimmed === '' || /[*?!]/.test(trimmed)) continue
+				hosts.push(trimmed)
+			}
+			i += 1
+		}
+	}
+	return hosts
+}
+
 function readParsedSshFile(filePath) {
 	let stat
 	try {
@@ -412,24 +481,48 @@ function readParsedSshFile(filePath) {
 	}
 	const aliases = []
 	const includes = []
+	let identityAgent = null
+	const hardening = {
+		batchMode: false,
+		identitiesOnly: false,
+		forwardAgentNo: false,
+		clearAllForwardings: false,
+		permitLocalCommandNo: false,
+	}
 	for (const raw of text.split(/\r?\n/)) {
-		const line = raw.split('#')[0].trim()
+		const line = stripUnquotedComment(raw).trim()
 		if (line === '') continue
-		const includeMatch = /^Include(?:\s*=\s*|\s+)(.+)$/i.exec(line)
-		if (includeMatch !== null) {
-			for (const pattern of splitQuotedArgs(includeMatch[1])) {
-				includes.push(pattern)
+		const directive = parseDirective(line)
+		if (directive === null) continue
+		const { key, value } = directive
+		if (key === 'include') {
+			for (const pattern of splitQuotedArgs(value)) includes.push(pattern)
+			continue
+		}
+		if (key === 'host') {
+			for (const token of splitQuotedArgs(value)) {
+				if (token === '' || /[*?!]/.test(token)) continue
+				aliases.push(token)
 			}
 			continue
 		}
-		const hostMatch = /^Host(?:\s*=\s*|\s+)(.+)$/i.exec(line)
-		if (hostMatch === null) continue
-		for (const token of splitQuotedArgs(hostMatch[1])) {
-			if (token === '' || /[*?!]/.test(token)) continue
-			aliases.push(token)
+		if (key === 'match') {
+			for (const host of extractMatchHosts(value)) aliases.push(host)
+			continue
 		}
+		if (key === 'identityagent') {
+			const first = splitQuotedArgs(value)[0] ?? ''
+			if (identityAgent === null && first !== '') identityAgent = first
+			continue
+		}
+		const lowerVal = (splitQuotedArgs(value)[0] ?? value).toLowerCase()
+		if (key === 'batchmode' && lowerVal === 'yes') hardening.batchMode = true
+		else if (key === 'identitiesonly' && lowerVal === 'yes') hardening.identitiesOnly = true
+		else if (key === 'forwardagent' && lowerVal === 'no') hardening.forwardAgentNo = true
+		else if (key === 'clearallforwardings' && lowerVal === 'yes') hardening.clearAllForwardings = true
+		else if (key === 'permitlocalcommand' && lowerVal === 'no') hardening.permitLocalCommandNo = true
 	}
-	const parsed = { signature, aliases, includes }
+	const parsed = { signature, aliases, includes, identityAgent, hardening }
 	lruSet(sshAliasFileCache, filePath, parsed, FILE_CACHE_LIMIT)
 	return parsed
 }
@@ -451,11 +544,25 @@ function isRegularFile(filePath) {
 	}
 }
 
-export function discoverAliases(sshConfigPath) {
-	if (typeof sshConfigPath !== 'string' || sshConfigPath === '') return []
+export function inspectSshConfig(sshConfigPath) {
+	const empty = {
+		aliases: [],
+		hasIdentityAgent: false,
+		identityAgent: null,
+		hardening: {
+			batchMode: false,
+			identitiesOnly: false,
+			forwardAgentNo: false,
+			clearAllForwardings: false,
+			permitLocalCommandNo: false,
+		},
+	}
+	if (typeof sshConfigPath !== 'string' || sshConfigPath === '') return empty
 	const aliases = new Set()
 	const visited = new Set()
 	let processedFiles = 0
+	let identityAgent = null
+	const hardening = { ...empty.hardening }
 
 	const visit = (filePath, depth) => {
 		if (depth > MAX_INCLUDE_DEPTH || processedFiles >= MAX_INCLUDE_FILES) return
@@ -471,6 +578,16 @@ export function discoverAliases(sshConfigPath) {
 		const parsed = readParsedSshFile(canonical)
 		if (parsed === null) return
 		for (const alias of parsed.aliases) aliases.add(alias)
+		if (identityAgent === null && typeof parsed.identityAgent === 'string' && parsed.identityAgent !== '') {
+			identityAgent = parsed.identityAgent
+		}
+		if (parsed.hardening) {
+			hardening.batchMode ||= parsed.hardening.batchMode
+			hardening.identitiesOnly ||= parsed.hardening.identitiesOnly
+			hardening.forwardAgentNo ||= parsed.hardening.forwardAgentNo
+			hardening.clearAllForwardings ||= parsed.hardening.clearAllForwardings
+			hardening.permitLocalCommandNo ||= parsed.hardening.permitLocalCommandNo
+		}
 		if (depth >= MAX_INCLUDE_DEPTH) return
 		for (const pattern of parsed.includes) {
 			if (processedFiles >= MAX_INCLUDE_FILES) break
@@ -482,7 +599,17 @@ export function discoverAliases(sshConfigPath) {
 	}
 
 	visit(sshConfigPath, 0)
-	return [...aliases].sort(compareStrings).slice(0, MAX_ALIASES)
+	const hasIdentityAgent = identityAgent !== null && identityAgent.toLowerCase() !== 'none'
+	return {
+		aliases: [...aliases].sort(compareStrings).slice(0, MAX_ALIASES),
+		hasIdentityAgent,
+		identityAgent: hasIdentityAgent ? identityAgent : null,
+		hardening,
+	}
+}
+
+export function discoverAliases(sshConfigPath) {
+	return inspectSshConfig(sshConfigPath).aliases
 }
 
 function splitQuotedArgs(value) {

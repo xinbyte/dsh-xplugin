@@ -1,7 +1,7 @@
 {
   "name": "dsh-ssh-key-guard",
-  "version": "0.5.5",
-  "description": "向系统提示词注入 SSH 密钥安全规则，并注册扫描 ssh-agent socket 的 skill。",
+  "version": "0.6.0",
+  "description": "以原生 ssh_config 为核心的 SSH 密钥安全规则插件，内置跨平台 ssh-agent 固定软链探活与应急排查 skill。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -24,7 +24,7 @@
     "./icon": "./icon.svg"
   },
   "scripts": {
-    "test": "node test/verify.mjs && node test/client.test.mjs"
+    "test": "node test/verify.mjs && node test/client.test.mjs && node --test test/agent-probe.test.mjs"
   },
   "files": [
     "lib",
