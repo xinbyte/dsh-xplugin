@@ -110,7 +110,7 @@ test('defaultAgentLinkPath 与 discoverCandidateSockets 排除自身软链且不
 	const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-xdg-'))
 	try {
 		const p = defaultAgentLinkPath({ env: { XDG_RUNTIME_DIR: dir }, uid: process.getuid?.() ?? null })
-		assert.equal(p, join(dir, 'dsh-ssh-agent.sock'))
+		assert.equal(p, join(dir, 'dsh-ssh-key-guard', 'agent.sock'))
 		assert.equal(p.includes('.ssh'), false)
 		const fallback = defaultAgentLinkPath({ env: {}, uid: 1234, tmpDir: '/tmp' })
 		assert.equal(fallback, '/tmp/dsh-ssh-agent-1234/agent.sock')
@@ -284,6 +284,59 @@ test('Review #6 & #7: 收紧 0755 目录为 0700、拒绝覆盖普通文件、di
 		assert.equal(readlinkSync(extLink), sockB, '外部改写后的软链不应被 dispose() 误删')
 	} finally {
 		await Promise.all([closeServer(sA), closeServer(sB)])
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('Review #50 P2: 使用 XDG_RUNTIME_DIR 时仅创建并收紧插件自有子目录，不改动 XDG_RUNTIME_DIR 权限', async () => {
+	const { chmodSync, statSync } = await import('node:fs')
+	const { dirname } = await import('node:path')
+	const xdgDir = mkdtempSync(join(tmpdir(), 'dsh-xdg-parent-'))
+	chmodSync(xdgDir, 0o755)
+	const sock = join(xdgDir, 'real.sock')
+	const server = await startMockAgent(sock, 1)
+	try {
+		const linkPath = defaultAgentLinkPath({ env: { XDG_RUNTIME_DIR: xdgDir }, uid: process.getuid?.() ?? null })
+		assert.equal(linkPath, join(xdgDir, 'dsh-ssh-key-guard', 'agent.sock'))
+		updateAgentSymlinkAtomic(sock, linkPath)
+		assert.equal(statSync(xdgDir).mode & 0o777, 0o755, '绝不能修改宿主 XDG_RUNTIME_DIR 自身权限')
+		assert.equal(statSync(dirname(linkPath)).mode & 0o777, 0o700, '插件自有子目录应为 0700')
+	} finally {
+		await closeServer(server)
+		rmSync(xdgDir, { recursive: true, force: true })
+	}
+})
+
+test('Review #50 P3: refresh() 并行探测最多 12 个候选并按原优先级选取', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-par-'))
+	try {
+		const candidates = Array.from({ length: 16 }, (_, i) => join(dir, `s-${i}.sock`))
+		const probed = []
+		let active = 0
+		let maxConcurrent = 0
+		const mgr = createAgentLinkManager({
+			linkPath: join(dir, 'runtime', 'agent.sock'),
+			discover: () => candidates,
+			updateLink: () => true,
+			probe: async (sock) => {
+				probed.push(sock)
+				active += 1
+				maxConcurrent = Math.max(maxConcurrent, active)
+				await new Promise((r) => setTimeout(r, 15))
+				active -= 1
+				if (sock === candidates[2]) return { ok: true, keyCount: 1 }
+				if (sock === candidates[1]) return { ok: true, keyCount: 0 }
+				return { ok: false, reason: 'stale' }
+			},
+		})
+		const snap = await mgr.refresh()
+		assert.equal(probed.length, 12, '候选探测数应限制在 12 个以内')
+		assert.ok(maxConcurrent >= 2, '应并行探测而非串行叠加超时')
+		assert.equal(snap.status, 'ready')
+		assert.equal(snap.target, candidates[2], '仍按原优先级选首个有密钥的 socket')
+		assert.equal(snap.candidateCount, 2)
+		mgr.dispose()
+	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}
 })

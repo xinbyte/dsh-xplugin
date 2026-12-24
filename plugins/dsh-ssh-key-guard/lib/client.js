@@ -519,7 +519,7 @@ window.__ModuleLoader__.load({
 									'  ForwardAgent no',
 									'  ClearAllForwardings yes',
 									'  PermitLocalCommand no',
-									'  # IdentityAgent /run/user/<uid>/dsh-ssh-agent.sock',
+									'  # IdentityAgent /run/user/<uid>/dsh-ssh-key-guard/agent.sock',
 								].join('\n'),
 							),
 							h('p', { className: 'ssh-key-guard-note' }, t('hardeningNote')),

@@ -10,7 +10,7 @@
 find_agent_sock() {
   for s in \
     "${SSH_AUTH_SOCK:-}" \
-    "${XDG_RUNTIME_DIR:-/nonexistent}/dsh-ssh-agent.sock" \
+    "${XDG_RUNTIME_DIR:-/nonexistent}/dsh-ssh-key-guard/agent.sock" \
     "${XDG_RUNTIME_DIR:-/nonexistent}/ssh-agent.socket" \
     "${XDG_RUNTIME_DIR:-/nonexistent}/openssh_agent" \
     "$HOME/.ssh/agent"/s.* \
