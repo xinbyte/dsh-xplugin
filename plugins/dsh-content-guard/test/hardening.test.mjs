@@ -421,6 +421,40 @@ test('单飞并发合并：取消第二个或首个等待者都不误杀对方�
 	}
 })
 
+test('单飞并发边界：全部等待者取消后即使旧审批尚未 settle，新请求也立即启动全新弹窗', async () => {
+	const resolvers = []
+	const approval = {
+		calls: [],
+		request(req) {
+			this.calls.push(req)
+			return new Promise((resolve) => {
+				resolvers.push(resolve)
+			})
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_SLOW_ABORT'] })
+	const c1 = new AbortController()
+	const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SLOW_ABORT', 'm1')], signal: c1.signal }))
+	await new Promise((r) => setTimeout(r, 10))
+	assert.equal(approval.calls.length, 1)
+
+	// 取消唯一等待者，但故意暂不 resolve 旧审批 promise
+	c1.abort(new Error('cancel only waiter'))
+	await assert.rejects(p1, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+	assert.equal(approval.calls[0].signal.aborted, true, '旧弹窗 signal 应被中止')
+
+	// 在旧审批尚未 settle 时立刻发起相同命中的新请求
+	const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SLOW_ABORT', 'm1')] }))
+	await new Promise((r) => setTimeout(r, 10))
+	assert.equal(approval.calls.length, 2, '旧 entry 应已立即脱离，新请求必须启动全新弹窗')
+	assert.equal(approval.calls[1].signal.aborted, false, '新弹窗 signal 不应处于 aborted 状态')
+
+	resolvers[1]('allowed-once')
+	await p2
+	resolvers[0]('cancelled')
+})
+
 test('P0-3: 附件内容扫描命中 uri-embedded-credentials 与 custom-pattern（scanFileText + apply 全链路）', async () => {
 	const { scanFileText } = await import('../lib/scanner.js')
 	const dbUri = ['postgres', '://appuser:s3cr3tP4ssW0rd@db.internal:5432/prod'].join('')

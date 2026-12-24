@@ -319,7 +319,13 @@ export async function inspectRequest(ctx, state, options) {
 			waiters: new Set(),
 			controller,
 			allWaitersAborted: false,
+			detach: undefined,
 			promise: undefined,
+		}
+		entry.detach = () => {
+			if (canRemember && state.inflightApprovals.get(inflightKey) === entry) {
+				state.inflightApprovals.delete(inflightKey)
+			}
 		}
 		const run = async () => {
 			const { reason, displayReason } = buildPrompt(settings, unapproved)
@@ -348,14 +354,16 @@ export async function inspectRequest(ctx, state, options) {
 			}
 		}
 		entry.promise = run().finally(() => {
-			if (canRemember && state.inflightApprovals.get(inflightKey) === entry) {
-				state.inflightApprovals.delete(inflightKey)
-			}
+			entry.detach()
 		})
 		return entry
 	}
 
 	let entry = canRemember ? state.inflightApprovals.get(inflightKey) : undefined
+	if (entry !== undefined && (entry.allWaitersAborted || entry.controller.signal.aborted)) {
+		entry.detach?.()
+		entry = undefined
+	}
 	if (entry === undefined) {
 		entry = createInflightEntry()
 		if (canRemember) state.inflightApprovals.set(inflightKey, entry)
@@ -499,6 +507,7 @@ function awaitWaiter(entry, waiter, externalSignal) {
 		entry.waiters.delete(waiter)
 		if (entry.waiters.size === 0 && !entry.controller.signal.aborted) {
 			entry.allWaitersAborted = true
+			entry.detach?.()
 			entry.controller.abort(externalSignal.reason)
 		}
 		return Promise.resolve({ waiterAborted: true })
@@ -511,6 +520,7 @@ function awaitWaiter(entry, waiter, externalSignal) {
 			entry.waiters.delete(waiter)
 			if (entry.waiters.size === 0 && !entry.controller.signal.aborted) {
 				entry.allWaitersAborted = true
+				entry.detach?.()
 				entry.controller.abort(externalSignal.reason)
 			}
 			resolve({ waiterAborted: true })
