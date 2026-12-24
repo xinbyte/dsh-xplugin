@@ -1,13 +1,14 @@
 # dsh-xplugin
 
 DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，可单独安装、单独升级。
+插件介绍与文档见 <https://sinkagi.com/>，各插件独立页见下表。
 
 | 插件 | 版本 | 功能 |
 |---|---|---|
-| dsh-content-guard | 0.7.0 | 发往模型 API 的内容审查；支持无感自动脱敏（redact）、辅助请求防护、中国生态凭证检测与快速预过滤 |
-| dsh-gitea-cli | 0.2.0 | 注入官方 gt Skill（含构建期元数据缓存），自带 gt 2.1.0 与无感安全带 shim（防交互/误删、长输出落盘防撑爆） |
-| dsh-ssh-key-guard | 0.6.0 | 以 ssh_config 为中心的 SSH 密钥安全指引；内置纯 Node agent 探活与常驻固定 symlink，精简规则与原生加固卡片 |
-| dsh-terminal-appearance | 0.2.0 | 右侧终端 WOFF2 Nerd Font 图标（体积减半）、明暗配对配色、对比度/光标/行高定制、URL 链接/搜索与实时预览 |
+| [dsh-content-guard](https://sinkagi.com/zh/dsh-content-guard/) | 0.7.0 | 发往模型 API 的内容审查；支持无感自动脱敏（redact）、辅助请求防护、中国生态凭证检测与快速预过滤 |
+| [dsh-gitea-cli](https://sinkagi.com/zh/dsh-gitea-cli/) | 0.2.0 | 注入官方 gt Skill（含构建期元数据缓存），自带 gt 2.1.0 与无感安全带 shim（防交互/误删、长输出落盘防撑爆） |
+| [dsh-ssh-key-guard](https://sinkagi.com/zh/dsh-ssh-key-guard/) | 0.6.0 | 以 ssh_config 为中心的 SSH 密钥安全指引；内置纯 Node agent 探活与常驻固定 symlink，精简规则与原生加固卡片 |
+| [dsh-terminal-appearance](https://sinkagi.com/zh/dsh-terminal-appearance/) | 0.2.0 | 右侧终端 WOFF2 Nerd Font 图标（体积减半）、明暗配对配色、对比度/光标/行高定制、URL 链接/搜索与实时预览 |
 
 各插件的完整版本变更记录见对应 `plugins/<name>/CHANGELOG.md`，并随 npm 包附带。
 

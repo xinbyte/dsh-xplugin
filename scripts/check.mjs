@@ -54,7 +54,7 @@ for (const entry of readdirSync(pluginsRoot, { withFileTypes: true }).sort((a, b
     errors.push(`plugins/${entry.name}/package.json 的 files 未包含 CHANGELOG.md`)
   }
 
-  const rootMatch = new RegExp(`\\|\\s*${reName}\\s*\\|\\s*([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\\s*\\|`).exec(rootReadme)
+  const rootMatch = new RegExp(`\\|\\s*(?:\\[${reName}\\]\\([^)]*\\)|${reName})\\s*\\|\\s*([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\\s*\\|`).exec(rootReadme)
   if (!rootMatch) {
     errors.push(`README.md 版本表缺少 ${name}`)
   } else if (rootMatch[1] !== version) {
