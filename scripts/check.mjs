@@ -36,6 +36,22 @@ for (const entry of readdirSync(pluginsRoot, { withFileTypes: true }).sort((a, b
     } else if (installMatch[1] !== version) {
       errors.push(`plugins/${entry.name}/README.md 版本不一致：README 为 ${installMatch[1]}，package.json 为 ${version}`)
     }
+    if (!readme.includes('CHANGELOG.md')) {
+      errors.push(`plugins/${entry.name}/README.md 缺少 CHANGELOG.md 入口`)
+    }
+  }
+
+  const changelogPath = join(pluginsRoot, entry.name, 'CHANGELOG.md')
+  if (!existsSync(changelogPath)) {
+    errors.push(`plugins/${entry.name}/CHANGELOG.md 缺失`)
+  } else {
+    const changelog = readFileSync(changelogPath, 'utf8')
+    if (!new RegExp(`^##\\s+\\[?${escapeRe(version)}\\]?(?:\\s|$)`, 'm').test(changelog)) {
+      errors.push(`plugins/${entry.name}/CHANGELOG.md 缺少当前版本 ${version} 的章节`)
+    }
+  }
+  if (!Array.isArray(pkg.files) || !pkg.files.includes('CHANGELOG.md')) {
+    errors.push(`plugins/${entry.name}/package.json 的 files 未包含 CHANGELOG.md`)
   }
 
   const rootMatch = new RegExp(`\\|\\s*${reName}\\s*\\|\\s*([0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)\\s*\\|`).exec(rootReadme)

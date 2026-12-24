@@ -2,6 +2,17 @@
 
 在上下文与附件发送给模型 API 之前审查内容：私钥材料、读取私钥的命令、密钥凭证与敏感文件。命中时弹窗授权；默认**不设超时**，一直等待人工在弹窗中确认（也可显式配置 `timeoutMs > 0` 恢复旧版“超时自动拒绝”）。
 
+## 更新说明
+
+当前版本 `0.6.1` 随包附带 [CHANGELOG.md](CHANGELOG.md)，无运行时行为变更。`0.6.0` 为主要安全加固版本：
+
+- 修复同一文本块多凭证漏报与 `remember: session` 授权绕过；按单条凭证指纹记忆并监听 `session/disposed` 清理。
+- 修复加密/PGP/JSON 转义 PEM、数据库 URI、`Authorization` 头、附件 URI/`custom-pattern`、命令读取等漏检。
+- 外部取消统一返回 `CONTENT_GUARD_CANCELLED` 且不回落 `next()`；并发相同命中合并为一次弹窗并支持独立取消。
+- 增加截断告警、ANSI/零宽字符剥离、token 校验与 UI 伪造中和。
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 检测策略
 
 优先精确格式，其次才用通用启发式，避免把文档、示例和代码当成凭证：
@@ -35,7 +46,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.6.0
+dsh plugin --profile web add dsh-content-guard@0.6.1
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-content-guard`。

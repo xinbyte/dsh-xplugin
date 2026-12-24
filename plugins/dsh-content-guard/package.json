@@ -1,6 +1,6 @@
 {
   "name": "dsh-content-guard",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认（不自动超时）。",
   "keywords": [
     "dsh",
@@ -28,7 +28,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {
