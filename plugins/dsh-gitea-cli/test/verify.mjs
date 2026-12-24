@@ -513,6 +513,34 @@ try {
 	const assigneeDashW = runShim(['issue', 'create', '-a', '-w', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' })
 	assert.equal(assigneeDashW.status, 0, '`issue create -a` 的值位不应被误判为交互参数 -w')
 
+	// Review #51: 命令感知 -e/-w（放行筛选/排除参数）+ 组合短选项拦截（-ae/-we）+ 内联值防误判
+	for (const allowedArgs of [
+		['run', 'list', '-e', 'push'],
+		['run', 'ls', '-w', 'ci.yml'],
+		['run', 'list', '-e', '-w'],
+		['pr', 'diff', '3', '-e', '*.lock'],
+		['commit', 'diff', 'abc', '-e', '*.lock'],
+		['browse', '-w'],
+		['-R', 'owner/we', 'issue', 'list'],
+		['-Rowner/we', 'issue', 'list'],
+	]) {
+		assert.equal(
+			runShim(allowedArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			0,
+			`${allowedArgs.join(' ')} 不应被误拦为交互参数`,
+		)
+	}
+	assert.equal(
+		runShim(['pr', 'review', '-ae', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+		2,
+		'`gt pr review -ae` 组合短选项必须被拦截',
+	)
+	assert.equal(
+		runShim(['issue', 'create', '-we', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+		2,
+		'`gt issue create -we` 组合短选项必须被拦截',
+	)
+
 	// 4) 仅拦截不可逆删除（含前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
 	const mockGt = writeTemp(
 		'mock-gt.sh',
@@ -570,6 +598,18 @@ try {
 	const jqPath = rawJqShort.stdout.split('\n').find((line) => line.startsWith('/'))
 	assert.ok(jqPath)
 	rmSync(jqPath, { force: true })
+
+	// 6b) JSON 落盘失败时不得输出半截损坏 JSON
+	const badTmpFile = writeTemp('not-a-dir', 'x', 0o600)
+	const jsonSpoolFail = runShim(['api', 'repos/a/b', '--json', 'items'], {
+		DSH_GT_REAL_BIN: mockGt,
+		DSH_GT_MAX_JSON_BYTES: '1024',
+		TMPDIR: badTmpFile,
+	})
+	assert.equal(jsonSpoolFail.status, 0)
+	assert.ok(jsonSpoolFail.stdout.includes('为避免输出截断损坏的 JSON'))
+	assert.equal(jsonSpoolFail.stdout.includes('{"items":'), false, '不得输出截断残缺的 JSON 内容')
+	assert.ok(jsonSpoolFail.stderr.includes('落盘失败'))
 
 	// 7) --raw-full 关闭落盘并被剥离不透传给真实 gt
 	const fullOut = runShim(['run', 'logs', '1', '--raw-full'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
