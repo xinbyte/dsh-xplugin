@@ -1,6 +1,6 @@
 {
   "name": "dsh-content-guard",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认（不自动超时）。",
   "keywords": [
     "dsh",
@@ -40,6 +40,14 @@
         "0.3.0-rc.2": "compatible",
         "0.3.0-rc.4": "compatible"
       }
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
     }
   },
   "xplugin": {

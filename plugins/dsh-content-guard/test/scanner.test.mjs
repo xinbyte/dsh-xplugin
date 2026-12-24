@@ -603,7 +603,7 @@ test('secret-assignment：占位符 / 短值 / 低熵不命中', () => {
     'password = "the quick brown fox"',
     'token = process.env[options.tokenEnv]',
     "credentials': matchUriEmbeddedCredentials",
-    'PWD=/data/dsh/home/dsh-set-workstation',
+    'PWD=/home/user/workspace',
   ];
   for (const text of misses) {
     assert.equal(hasRule(scanText(text), 'secret-assignment'), false, text);
@@ -1334,7 +1334,7 @@ const PRECISION_FALSE_POSITIVES = [
   "const matchers = {\n  'uri-embedded-credentials': matchUriEmbeddedCredentials,\n  secret: getSecretValue,\n};",
   'token = process.env[options.tokenEnv]',
   'const token = process.env[options.tokenEnv]',
-  'PWD=/data/dsh/home/dsh-set-workstation',
+  'PWD=/home/user/workspace',
   "secret = request.headers['apikey']",
   'const secret = get_secret_key()',
   'password: process.env.DB_PASSWORD',

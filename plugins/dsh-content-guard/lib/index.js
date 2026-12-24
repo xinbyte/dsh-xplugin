@@ -9,6 +9,7 @@ import {
 	formatFindings,
 	isProbablyBinary,
 	normalizeSettings as normalizeSettingsBase,
+	renderExcerpt,
 	scanFileText,
 	scanMessageAt,
 } from './scanner.js'
@@ -28,6 +29,8 @@ const APPROVAL_TOOL_NAME = 'dsh-content-guard'
 
 const PERMISSION_CACHE_LIMIT = 256
 
+const SESSION_GRANT_LIMIT = 512
+
 const FILE_FINDING_CACHE_LIMIT = 128
 
 const MESSAGE_FINDING_CACHE_LIMIT = 512
@@ -37,6 +40,7 @@ const ATTACHMENT_READ_TIMEOUT_MS = 30000
 
 const CODES = Object.freeze({
 	blocked: 'CONTENT_GUARD_BLOCKED',
+	cancelled: 'CONTENT_GUARD_CANCELLED',
 	timeout: 'CONTENT_GUARD_TIMEOUT',
 	unavailable: 'CONTENT_GUARD_UNAVAILABLE',
 	scanFailed: 'CONTENT_GUARD_SCAN_FAILED',
@@ -95,7 +99,11 @@ export function apply(ctx, config = {}) {
 		settings,
 		plan,
 
+		// sessionId -> Set<findingPermissionKey>
 		permissions: new Map(),
+
+		// `${sessionId}\0${fingerprint}` -> Promise<'allowed-once' | ...>
+		inflightApprovals: new Map(),
 
 		fileFindings: new Map(),
 
@@ -107,11 +115,13 @@ export function apply(ctx, config = {}) {
 	ctx.on('llm/stream', (options, next) => guardStream(ctx, state, options, next))
 
 	ctx.on('session/event', (session, event) => {
-		if (settings.remember !== 'turn' || event?.type !== 'turn/end') return
-		const prefix = `${String(session?.id ?? '')}\u0000`
-		for (const key of [...state.permissions.keys()]) {
-			if (key.startsWith(prefix)) state.permissions.delete(key)
+		const sessionId = String(session?.id ?? '')
+		if (event?.type === 'session/close' || event?.type === 'session/delete') {
+			state.permissions.delete(sessionId)
+			return
 		}
+		if (settings.remember !== 'turn' || event?.type !== 'turn/end') return
+		state.permissions.delete(sessionId)
 	})
 }
 
@@ -124,6 +134,34 @@ async function* guardStream(ctx, state, options, next) {
 		await inspectRequest(ctx, state, options)
 	} catch (error) {
 		if (isGuardBlock(error)) throw error
+
+		if (options?.signal?.aborted === true) {
+			throw await makeBlockError(
+				ctx,
+				state,
+				CODES.cancelled,
+				state.settings.locale === 'en'
+					? 'Content guard: request was cancelled before scanning completed. The request was NOT sent to the model API.'
+					: '内容审查：本次请求在审查完成前已被取消，未发送给模型 API。',
+			)
+		}
+
+		const isAttachTimeout = error?.__cgAttachmentTimeout === true || error?.name === 'TimeoutError'
+		if (isAttachTimeout) {
+			logWarn(ctx, `content-guard: attachment scan timed out: ${errorMessage(error)}`)
+			if (state.settings.failClosedOnError) {
+				throw await makeBlockError(
+					ctx,
+					state,
+					CODES.scanFailed,
+					state.settings.locale === 'en'
+						? 'Content guard timed out while reading an attachment, so the request was rejected by the fail-closed policy.'
+						: '内容审查在读取附件时超时，已按 fail-closed 安全策略拒绝本次模型调用。',
+				)
+			}
+			yield* next()
+			return
+		}
 
 		logWarn(ctx, `content-guard: scan failed: ${errorMessage(error)}`)
 		if (state.settings.failClosedOnError) {
@@ -138,6 +176,34 @@ async function* guardStream(ctx, state, options, next) {
 		}
 	}
 	yield* next()
+}
+
+function findingPermissionKey(finding) {
+	const valueKey =
+		typeof finding?.valueHash === 'string' && finding.valueHash.length > 0
+			? finding.valueHash
+			: `${String(finding?.where?.messageId ?? '')}:${String(finding?.where?.blockIndex ?? '')}`
+	return [finding?.ruleId ?? '', finding?.detector ?? '', valueKey, finding?.fileName ?? ''].join('\u0000')
+}
+
+function stripExcerptIfHidden(findings, settings) {
+	if (settings.showMatchedContent !== 'none') return findings
+	return findings.map((finding) => ({ ...finding, excerpt: null }))
+}
+
+function rebindFileFindings(findings, ref) {
+	return findings.map((finding) => ({
+		...finding,
+		fileName: ref.name || finding.fileName,
+		where: {
+			...(finding.where ?? {}),
+			kind: 'file-content',
+			role: ref.role,
+			messageId: ref.messageId,
+			messageIndex: ref.messageIndex,
+			blockIndex: ref.blockIndex,
+		},
+	}))
 }
 
 export async function inspectRequest(ctx, state, options) {
@@ -159,22 +225,28 @@ export async function inspectRequest(ctx, state, options) {
 
 	if (settings.scanFileContents) {
 		for (const ref of collectFileRefs(messages, plan, scanOptions)) {
-			let fileFindings = state.fileFindings.get(ref.attachmentId)
-			if (fileFindings === undefined) {
-				const text = await readAttachmentText(ctx, ref, settings.maxFileScanBytes, options?.signal)
-				if (text === undefined) {
-					logDebug(ctx, `content-guard: attachment "${ref.name}" is unreadable; name rules still apply`)
-					fileFindings = []
+			let cachedFindings = state.fileFindings.get(ref.attachmentId)
+			if (cachedFindings === undefined) {
+				const result = await readAttachmentText(ctx, ref, settings.maxFileScanBytes, options?.signal)
+				if (result.status === 'error') {
+					logDebug(ctx, `content-guard: attachment "${ref.name}" read failed transiently; not caching empty result`)
+					cachedFindings = []
+				} else if (result.status === 'binary') {
+					logDebug(ctx, `content-guard: attachment "${ref.name}" is binary; name rules still apply`)
+					cachedFindings = []
+					state.fileFindings.set(ref.attachmentId, cachedFindings)
+					trimMap(state.fileFindings, FILE_FINDING_CACHE_LIMIT)
 				} else {
-					fileFindings = scanFileText(text, plan, ref)
+					const scanned = scanFileText(result.text, plan, ref)
+					cachedFindings = stripExcerptIfHidden(scanned, settings)
+					state.fileFindings.set(ref.attachmentId, cachedFindings)
+					trimMap(state.fileFindings, FILE_FINDING_CACHE_LIMIT)
 				}
-				state.fileFindings.set(ref.attachmentId, fileFindings)
-				trimMap(state.fileFindings, FILE_FINDING_CACHE_LIMIT)
 			} else {
 				touch(state.fileFindings, ref.attachmentId)
 			}
-			if (fileFindings.length > 0) {
-				findings.push(...fileFindings)
+			if (cachedFindings.length > 0) {
+				findings.push(...rebindFileFindings(cachedFindings, ref))
 				contentChecked.add(attachmentBlockKey(ref.messageId, ref.blockIndex))
 			}
 		}
@@ -189,106 +261,138 @@ export async function inspectRequest(ctx, state, options) {
 	if (kept.length === 0) return
 
 	const deduped = dedupeFindings(kept)
-	const fingerprint = fingerprintFindings(deduped)
 	const sessionId = resolveSessionId(options, ctx)
-	const cacheKey = `${sessionId}\u0000${fingerprint}`
+	const canRemember = settings.remember !== 'never' && sessionId !== 'agentless'
+	const sessionGrants = canRemember ? state.permissions.get(sessionId) : undefined
+	const unapproved = sessionGrants
+		? deduped.filter((finding) => !sessionGrants.has(findingPermissionKey(finding)))
+		: deduped
 
-	if (settings.remember !== 'never' && state.permissions.has(cacheKey)) {
-		touch(state.permissions, cacheKey)
+	if (unapproved.length === 0) {
+		touch(state.permissions, sessionId)
 		return
 	}
 
 	const seconds = Math.round(settings.timeoutMs / 1000)
 
 	if (settings.mode === 'block') {
-		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, deduped, seconds, 'blocked'))
+		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, unapproved, seconds, 'blocked'))
 	}
 
 	if (auxiliary) {
 		logWarn(
 			ctx,
-			`content-guard: ${options?.purpose} runs outside a turn, so approval cannot be requested; allowed (${countSummary(deduped)})`,
+			`content-guard: ${options?.purpose} runs outside a turn, so approval cannot be requested; allowed (${countSummary(unapproved)})`,
 		)
 		return
 	}
 
-	const { reason, displayReason } = buildPrompt(settings, deduped)
-
 	const approval = ctx.get('approval')
 	const agent = resolveAgent(ctx, options)
 	if (approval === undefined || agent === undefined) {
-		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, deduped, seconds, 'unavailable'))
-	}
-
-	let timedOut = false
-	let abortedExternally = false
-	// 手动授权默认不设超时：timeoutMs 为 0 时一直等待人工在弹窗中确认。
-	// 只有显式配置 timeoutMs > 0（旧版行为）才创建超时定时器。
-	let controller
-	let timer
-	if (settings.timeoutMs > 0) {
-		controller = new AbortController()
-		timer = setTimeout(() => {
-			timedOut = true
-			controller.abort(new Error('content-guard approval timeout'))
-		}, settings.timeoutMs)
-		timer.unref?.()
+		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, unapproved, seconds, 'unavailable'))
 	}
 
 	const externalSignal = options?.signal
-	const signal = controller === undefined ? externalSignal : combineSignals(controller.signal, externalSignal)
-	const onExternalAbort = () => {
-		abortedExternally = true
-		controller?.abort(externalSignal?.reason)
+	if (externalSignal?.aborted === true) {
+		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, unapproved, seconds, 'cancelled'))
 	}
-	if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true })
 
-	let outcome
-	try {
-		outcome = await approval.request({
-			agent,
-			toolName: APPROVAL_TOOL_NAME,
-			reason,
-			displayReason,
-			signal,
+	const inflightKey = `${sessionId}\u0000${fingerprintFindings(unapproved)}`
+	const requestOutcome = async () => {
+		const { reason, displayReason } = buildPrompt(settings, unapproved)
+		let timedOut = false
+		let abortedExternally = Boolean(externalSignal?.aborted)
+		let controller
+		let timer
+		if (settings.timeoutMs > 0) {
+			controller = new AbortController()
+			timer = setTimeout(() => {
+				timedOut = true
+				controller.abort(new Error('content-guard approval timeout'))
+			}, settings.timeoutMs)
+		}
+
+		const signal = controller === undefined ? externalSignal : combineSignals(controller.signal, externalSignal)
+		const onExternalAbort = () => {
+			abortedExternally = true
+			controller?.abort(externalSignal?.reason)
+		}
+		if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+
+		try {
+			const outcome = await approval.request({
+				agent,
+				toolName: APPROVAL_TOOL_NAME,
+				reason,
+				displayReason,
+				signal,
+			})
+			return { outcome, timedOut, abortedExternally, threw: false }
+		} catch (error) {
+			logWarn(ctx, `content-guard: approval request failed: ${errorMessage(error)}`)
+			return { outcome: 'unavailable', timedOut, abortedExternally, threw: true }
+		} finally {
+			clearTimeout(timer)
+			externalSignal?.removeEventListener?.('abort', onExternalAbort)
+		}
+	}
+
+	let promise = canRemember ? state.inflightApprovals.get(inflightKey) : undefined
+	if (promise === undefined) {
+		promise = requestOutcome().finally(() => {
+			if (canRemember && state.inflightApprovals.get(inflightKey) === promise) {
+				state.inflightApprovals.delete(inflightKey)
+			}
 		})
-	} catch (error) {
-
-		logWarn(ctx, `content-guard: approval request failed: ${errorMessage(error)}`)
-		throw await makeBlockError(
-			ctx,
-			state,
-			CODES.unavailable,
-			deniedMessage(settings, deduped, seconds, 'unavailable'),
-		)
-	} finally {
-		clearTimeout(timer)
-		externalSignal?.removeEventListener?.('abort', onExternalAbort)
+		if (canRemember) state.inflightApprovals.set(inflightKey, promise)
 	}
+
+	const result = await awaitWithSignal(promise, externalSignal)
+	if (result.waiterAborted) {
+		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, unapproved, seconds, 'cancelled'))
+	}
+	const { outcome, timedOut, abortedExternally } = result
 
 	switch (outcome) {
 		case 'allowed-once':
-			if (settings.remember !== 'never') {
-				state.permissions.set(cacheKey, true)
+			if (canRemember) {
+				let grants = state.permissions.get(sessionId)
+				if (!grants) {
+					grants = new Set()
+					state.permissions.set(sessionId, grants)
+				} else {
+					touch(state.permissions, sessionId)
+				}
+				for (const finding of unapproved) {
+					const key = findingPermissionKey(finding)
+					if (grants.has(key)) grants.delete(key)
+					grants.add(key)
+					while (grants.size > SESSION_GRANT_LIMIT) {
+						const oldest = grants.values().next()
+						if (oldest.done) break
+						grants.delete(oldest.value)
+					}
+				}
 				trimMap(state.permissions, PERMISSION_CACHE_LIMIT)
 			}
-			logInfo(ctx, `content-guard: allowed once (${countSummary(deduped)})`)
+			logInfo(ctx, `content-guard: allowed once (${countSummary(unapproved)})`)
 			return
 		case 'rejected':
 			throw await makeBlockError(
 				ctx,
 				state,
 				CODES.blocked,
-				deniedMessage(settings, deduped, seconds, 'rejected'),
+				deniedMessage(settings, unapproved, seconds, 'rejected'),
 			)
 		case 'cancelled':
 			throw await makeBlockError(
 				ctx,
 				state,
-				timedOut ? CODES.timeout : CODES.blocked,
+				timedOut ? CODES.timeout : abortedExternally ? CODES.cancelled : CODES.blocked,
 				timedOut
-					? deniedMessage(settings, deduped, seconds, 'timeout')
-					: deniedMessage(settings, deduped, seconds, abortedExternally ? 'cancelled' : 'rejected'),
+					? deniedMessage(settings, unapproved, seconds, 'timeout')
+					: deniedMessage(settings, unapproved, seconds, abortedExternally ? 'cancelled' : 'rejected'),
 			)
 		case 'unavailable':
 		default:
@@ -296,7 +400,7 @@ export async function inspectRequest(ctx, state, options) {
 				ctx,
 				state,
 				CODES.unavailable,
-				deniedMessage(settings, deduped, seconds, 'unavailable'),
+				deniedMessage(settings, unapproved, seconds, 'unavailable'),
 			)
 	}
 }
@@ -325,7 +429,8 @@ function scanMessageCached(state, message, messageIndex, scanOptions) {
 			return cached
 		}
 	}
-	const findings = scanMessageAt(message, state.plan, messageIndex, scanOptions)
+	const scanned = scanMessageAt(message, state.plan, messageIndex, scanOptions)
+	const findings = stripExcerptIfHidden(scanned, state.settings)
 	if (key !== null) {
 		state.messageFindings.set(key, findings)
 		trimMap(state.messageFindings, MESSAGE_FINDING_CACHE_LIMIT)
@@ -366,6 +471,43 @@ function combineSignals(internal, external) {
 	if (external.aborted) abort(external)
 	else external.addEventListener('abort', () => abort(external), { once: true })
 	return controller.signal
+}
+
+function awaitWithSignal(promise, externalSignal) {
+	if (externalSignal === undefined || externalSignal === null) {
+		return promise.then((value) => ({ ...value, waiterAborted: false }))
+	}
+	if (externalSignal.aborted === true) {
+		return Promise.resolve({ waiterAborted: true })
+	}
+	return new Promise((resolve, reject) => {
+		let settled = false
+		const onAbort = () => {
+			if (settled) return
+			settled = true
+			resolve({ waiterAborted: true })
+		}
+		externalSignal.addEventListener('abort', onAbort, { once: true })
+		promise.then(
+			(value) => {
+				if (settled) return
+				settled = true
+				externalSignal.removeEventListener?.('abort', onAbort)
+				resolve({ ...value, waiterAborted: false })
+			},
+			(error) => {
+				if (settled) return
+				settled = true
+				externalSignal.removeEventListener?.('abort', onAbort)
+				reject(error)
+			},
+		)
+	})
+}
+
+function neutralizeUiText(value) {
+	if (typeof value !== 'string' || value.length === 0) return ''
+	return value.replace(/\r?\n/g, ' ↵ ').replaceAll('⟦', '‹').replaceAll('⟧', '›')
 }
 
 function buildPrompt(settings, findings) {
@@ -447,13 +589,16 @@ function formatMatchedDetails(settings, findings, lang) {
 		const lineText =
 			Number.isInteger(excerpt?.line) ? (lang === 'zh' ? ` · 第 ${excerpt.line} 行` : ` · line ${excerpt.line}`) : ''
 		if (excerpt !== null && typeof excerpt === 'object' && typeof excerpt.matched === 'string') {
-			const body = `${excerpt.prefix ?? ''}⟦${excerpt.matched}⟧${excerpt.suffix ?? ''}`
+			const body = renderExcerpt(excerpt, {
+				excerptChars: settings.excerptChars,
+				maxHighlightChars: settings.maxHighlightChars,
+			})
 			lines.push(`- ${ruleDisplay(finding, lang)} · ${location}${lineText}\n  ${body}`)
 			continue
 		}
 		if (typeof finding.fileName === 'string' && finding.fileName !== '') {
 			lines.push(
-				`- ${ruleDisplay(finding, lang)} · ${location}\n  ${lang === 'zh' ? '文件' : 'file'}：⟦${finding.fileName}⟧`,
+				`- ${ruleDisplay(finding, lang)} · ${location}\n  ${lang === 'zh' ? '文件' : 'file'}：⟦${neutralizeUiText(finding.fileName)}⟧`,
 			)
 			continue
 		}
@@ -574,9 +719,9 @@ function resolveAgent(ctx, options) {
 
 async function readAttachmentText(ctx, ref, maxBytes, signal) {
 	const attachments = ctx.get('attachments')
-	if (attachments === undefined || typeof attachments.readFileStream !== 'function') return undefined
+	if (attachments === undefined || typeof attachments.readFileStream !== 'function') return { status: 'error' }
 	const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0
-	if (limit === 0) return undefined
+	if (limit === 0) return { status: 'binary' }
 	const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ATTACHMENT_READ_TIMEOUT_MS) : undefined
 	const combined = combineSignals(timeout, signal)
 	try {
@@ -595,12 +740,18 @@ async function readAttachmentText(ctx, ref, maxBytes, signal) {
 			if (total >= limit) break
 		}
 		const merged = Buffer.concat(chunks, total)
-		if (isProbablyBinary(merged)) return undefined
-		return merged.toString('utf8')
+		if (isProbablyBinary(merged)) return { status: 'binary' }
+		return { status: 'ok', text: merged.toString('utf8') }
 	} catch (error) {
-		if (combined?.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') throw error
+		if (signal?.aborted === true) throw error
+		if (timeout?.aborted === true || error?.name === 'TimeoutError') {
+			const timeoutError = error instanceof Error ? error : new Error(String(error))
+			timeoutError.__cgAttachmentTimeout = true
+			throw timeoutError
+		}
+		if (combined?.aborted || error?.name === 'AbortError') throw error
 		logDebug(ctx, `content-guard: cannot read attachment "${ref.name}": ${errorMessage(error)}`)
-		return undefined
+		return { status: 'error' }
 	}
 }
 

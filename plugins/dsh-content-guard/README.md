@@ -10,7 +10,8 @@
 2. **通用赋值规则要求强信号**：占位符（example/dummy/changeme/your-…）、变量引用（`process.env.X`、`${VAR}`、`config.x`）、文件路径、表达式（`getToken()`、`a["b"]`）、camelCase 标识符、单词/短语、重复串、顺序串（`abcdef…`）都不会命中；剩余值再按长度与熵判断。
 3. **示例白名单**：`AKIAIOSFODNN7EXAMPLE`、jwt.io 示例 JWT、`example|sample|test|changeme|xxxx` 等标记、`example.com/localhost` 等文档宿主默认放行。
 4. **私钥**：必须 `BEGIN … PRIVATE KEY` + 匹配 `END` + ≥128 字符高熵正文；正文含 synthetic/fixture/placeholder 等标记的测试样本不命中。
-5. **降噪**：同一凭证值在一次请求里只报一次，弹窗按厂商分组；`remember: session` 下批准过的值不再重复询问。
+5. **降噪与隔离**：同一凭证值在一次请求里只报一次，弹窗按厂商分组；`remember: session` 按单个凭证指纹记忆（同会话出现新密钥仍会重新弹窗，且最多保留 512 条/会话），`agentless` 请求绝不记忆授权；同会话并发相同命中通过单飞合并为一次弹窗（各自保留外部取消信号）。
+6. **对抗加固**：厂商 token 原生校验（GitHub/npm Base62 CRC32、age Bech32 等）与占位符识别；JWT 严格校验 JOSE `alg` 白名单；支持加密/OpenPGP/JSON 转义与 Base64 编码私钥及常见数据库 URI；扫描前剥离 ANSI 转义与零宽字符并回映射原始偏移；弹窗与错误详情对换行与 `⟦`/`⟧` 做中和防伪造；外部取消统一返回 `CONTENT_GUARD_CANCELLED` 且永不回落放行。
 
 ## 配置
 
@@ -29,12 +30,12 @@
 
 其余配置项（自定义规则、附件扫描上限、扫描范围等）通过 profile 的 `cordis.patch.yml`（或插件配置文件）设置；本插件目前没有客户端配置页。自定义正则只做保守的静态检查（长度上限与嵌套量词）；像 `(a|aa)+` 这类重叠分支仍可能产生大量回溯，请避免编写复杂分支的正则。压缩与标题生成发生在 turn 之外，无法弹窗，默认跳过；如需强制拦截，设 `skipAuxiliaryCalls: false` 且 `mode: block`。
 
-授权默认一直等待人工确认：等待期间可中止会话/轮次（中止按取消处理，不发送请求）；只有在显式设置 `timeoutMs > 0` 时才会超时自动拒绝。
+授权默认一直等待人工确认：等待期间可中止会话/轮次（中止按取消处理，返回 `CONTENT_GUARD_CANCELLED`，不发送请求）；只有在显式设置 `timeoutMs > 0` 时才会超时自动拒绝。
 
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.5.3
+dsh plugin --profile web add dsh-content-guard@0.6.0
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-content-guard`。
