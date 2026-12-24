@@ -466,6 +466,8 @@ try {
 	assert.equal(cliMeta.aliases['repo rm'], 'repo delete', '应包含 repo rm 别名映射')
 	assert.equal(cliMeta.aliases['pr new'], 'pr create', '应包含 pr new 别名映射')
 
+	assert.deepEqual(readdirSync(GT_SHIM_DIR), ['gt'], 'shim 目录应仅暴露 gt 启动器，避免污染 PATH')
+	assert.ok(existsSync(join(dirname(GT_SHIM_DIR), 'lib', 'gt-shim.mjs')), '应存在 lib/gt-shim.mjs')
 	accessSync(GT_SHIM_BINARY, constants.X_OK)
 	const { spawnSync } = await import('node:child_process')
 
@@ -570,6 +572,19 @@ try {
 			0,
 			`${allowedArgs.join(' ')} 不应被误拦为交互参数`,
 		)
+	}
+
+	// Review #53: POSIX `exec node --` 启动器必须阻止 Node 抢先解析 gt 的 `--env-file` / `--version` 等参数
+	for (const [args, expected] of [
+		[['secret', 'set', 'MY_SECRET', '--env-file', '-'], 'secret set MY_SECRET --env-file -'],
+		[['secret', 'set', '--env-file', '/nonexistent/path/file.env'], 'secret set --env-file /nonexistent/path/file.env'],
+		[['variable', 'set', '--env-file', '-'], 'variable set --env-file -'],
+		[['secret', 'set', '--env-file', '--web'], 'secret set --env-file --web'],
+		[['issue', 'create', '--title', '--version'], 'issue create --title --version'],
+	]) {
+		const res = runShim(args, { DSH_GT_REAL_BIN: '/bin/echo' })
+		assert.equal(res.status, 0, `${args.join(' ')} 不应被 Node 截获 (stderr: ${res.stderr.trim()})`)
+		assert.ok(res.stdout.includes(expected), `${args.join(' ')} 应完整透传参数，实际 stdout: ${res.stdout.trim()}`)
 	}
 
 	// 4) 仅拦截不可逆删除（含别名 repo rm / release rm 与前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
