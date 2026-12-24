@@ -4,6 +4,7 @@ import {
   AUXILIARY_PURPOSES,
   BASE64_PEM_MIN_LENGTH,
   BASE64_PEM_PREFIXES,
+  BOUNDARY_PLACEHOLDER_HINTS,
   COMMAND_WRAPPER_TOKENS,
   CONFIDENCE_LABELS,
   COPY_COMMAND_TOKENS,
@@ -44,6 +45,7 @@ import {
   SENSITIVE_FILE_NAME_GLOBS,
   SENSITIVITY_LEVELS,
   SENSITIVITY_PRESETS,
+  STRONG_PLACEHOLDER_HINTS,
   TEXT_RULE_ORDER,
   TOKEN_DETECTORS,
   TOKEN_PLACEHOLDER_HINTS,
@@ -191,15 +193,62 @@ const KNOWN_EXAMPLE_SET = new Set(KNOWN_EXAMPLE_TOKENS);
 
 const JWT_ALLOWED_ALG_SET = new Set(JWT_ALLOWED_ALGS);
 
-const TOKEN_DETECTOR_PLANS = TOKEN_DETECTORS.map((detector) => ({
-  detector,
-  regexp: new RegExp(detector.pattern, detector.flags ?? 'g'),
-  contextRegexp:
-    typeof detector.contextPattern === 'string' ? new RegExp(detector.contextPattern, 'i') : null,
-  prefixRegexp:
-    typeof detector.prefixPattern === 'string' ? new RegExp(detector.prefixPattern) : null,
-  valueGroup: Number.isInteger(detector.valueGroup) ? detector.valueGroup : 0,
-}));
+const DETECTOR_ANCHORS = {
+  'aws-access-key': ['AKIA', 'ASIA', 'ABIA', 'ACCA', 'AGPA', 'AIDA', 'AIPA', 'ANPA', 'ANVA', 'AROA', 'ASCA'],
+  'aws-secret-key': ['secret_access_key', 'aws_secret_key'],
+  'gcp-api-key': ['AIza'],
+  'github-token': ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_'],
+  'gitlab-token': ['glpat-'],
+  'slack-token': ['xoxb-', 'xoxa-', 'xoxp-', 'xoxr-', 'xoxs-'],
+  'slack-webhook': ['hooks.slack.com/services/'],
+  'discord-webhook': ['/api/webhooks/'],
+  'stripe-key': ['sk_live_', 'sk_test_', 'rk_live_', 'rk_test_'],
+  'anthropic-key': ['sk-ant-'],
+  'openrouter-key': ['sk-or-v1-'],
+  'groq-key': ['gsk_'],
+  'openai-project-key': ['sk-proj-', 'sk-svcacct-', 'sk-admin-'],
+  'openai-key': ['sk-'],
+  'npm-token': ['npm_'],
+  'pypi-token': ['pypi-AgEIcHlwaS5vcmc'],
+  'huggingface-token': ['hf_'],
+  jwt: ['eyJ'],
+  'age-secret-key': ['AGE-SECRET-KEY-1'],
+  'google-oauth-secret': ['GOCSPX-'],
+  'digitalocean-token': ['dop_v1_'],
+  'shopify-token': ['shpat_', 'shpss_', 'shpca_', 'shppa_'],
+  'sendgrid-key': ['SG.'],
+  'telegram-bot-token': [':AA'],
+  'twilio-key': ['SK'],
+  'datadog-api-key': ['dd_api_key', 'datadog_api_key'],
+  'azure-storage-key': ['AccountKey='],
+  'http-authorization': ['authorization'],
+  'aliyun-access-key': ['LTAI'],
+  'tencent-secret-id': ['AKID'],
+  'feishu-webhook': ['open-apis/bot/v2/hook/'],
+  'dingtalk-webhook': ['oapi.dingtalk.com/robot/send'],
+  'wecom-webhook': ['qyapi.weixin.qq.com/cgi-bin/webhook/send'],
+  'vault-token': ['hvs.', 'hvb.'],
+  'tailscale-key': ['tskey-'],
+  'npmrc-auth-token': [':_authToken='],
+  'kubeconfig-client-key': ['client-key-data'],
+};
+
+const TOKEN_DETECTOR_PLANS = TOKEN_DETECTORS.map((detector) => {
+  const flags = detector.flags ?? 'g';
+  const caseInsensitive = flags.includes('i');
+  const rawAnchors = DETECTOR_ANCHORS[detector.id] ?? null;
+  return {
+    detector,
+    regexp: new RegExp(detector.pattern, flags),
+    contextRegexp:
+      typeof detector.contextPattern === 'string' ? new RegExp(detector.contextPattern, 'i') : null,
+    prefixRegexp:
+      typeof detector.prefixPattern === 'string' ? new RegExp(detector.prefixPattern) : null,
+    valueGroup: Number.isInteger(detector.valueGroup) ? detector.valueGroup : 0,
+    caseInsensitive,
+    anchors: rawAnchors ? (caseInsensitive ? rawAnchors.map((a) => a.toLowerCase()) : rawAnchors) : null,
+  };
+});
 
 const SETS = {
   readCommands: new Set(READ_COMMAND_TOKENS),
@@ -322,8 +371,15 @@ function isPlaceholderValue(value, minLength) {
   if (allSame) return true;
   if (trimmed.includes('<') || trimmed.includes('>')) return true;
   const lower = trimmed.toLowerCase();
-  for (const hint of PLACEHOLDER_HINTS) {
+  for (const hint of STRONG_PLACEHOLDER_HINTS) {
     if (lower.includes(hint)) return true;
+  }
+  const entropy = shannonEntropy(trimmed);
+  for (const hint of BOUNDARY_PLACEHOLDER_HINTS) {
+    if (!lower.includes(hint)) continue;
+    if (lower === hint || entropy < 3.4) return true;
+    const escaped = hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(lower)) return true;
   }
   return false;
 }
@@ -595,6 +651,15 @@ const TOKEN_VALIDATORS = {
     const body = stripDetectorPrefix(value, detector?.prefixRegexp);
     return isLikelyRandomToken(body, { tokenBody: true });
   },
+  'long-base64-secret': (value) => {
+    if (typeof value !== 'string' || value.length < 120) return false;
+    if (isRepeatedPattern(value)) return false;
+    const lower = value.toLowerCase();
+    for (const hint of TOKEN_PLACEHOLDER_HINTS) {
+      if (lower.includes(hint)) return false;
+    }
+    return charClassCount(value) >= 2 && /[0-9]/.test(value) && shannonEntropy(value) >= 3.8;
+  },
   random: (value) => isLikelyRandomToken(value),
   'slack-token': (value) => {
     const suffix = value.slice(value.lastIndexOf('-') + 1);
@@ -815,6 +880,14 @@ function matchBase64EncodedPrivateKey(text) {
 }
 
 function matchPrivateKeyPem(text) {
+  if (
+    !text.includes('PRIVATE KEY') &&
+    !text.includes('LS0tLS1') &&
+    !text.includes('0tLS0t') &&
+    !text.includes('tLS0tL')
+  ) {
+    return [];
+  }
   const matches = [];
   for (const header of execAll(REGEX.pemHeader, text)) {
     const headerText = header.matchText;
@@ -1167,8 +1240,20 @@ function matchSecretAssignment(text, settings) {
 function matchApiTokenFormats(text, settings) {
   const disabled = new Set(Array.isArray(settings?.disabledDetectors) ? settings.disabledDetectors : []);
   const found = [];
+  let lowerText = null;
   for (const plan of TOKEN_DETECTOR_PLANS) {
     if (disabled.has(plan.detector.id)) continue;
+    if (plan.anchors !== null) {
+      const hay = plan.caseInsensitive ? (lowerText ?? (lowerText = text.toLowerCase())) : text;
+      let hitAnchor = false;
+      for (let i = 0; i < plan.anchors.length; i += 1) {
+        if (hay.includes(plan.anchors[i])) {
+          hitAnchor = true;
+          break;
+        }
+      }
+      if (!hitAnchor) continue;
+    }
     for (const raw of execAll(plan.regexp, text)) {
       const value = plan.valueGroup === 0 ? raw.matchText : raw.groups[plan.valueGroup - 1];
       if (typeof value !== 'string' || value.length === 0) continue;
@@ -1203,6 +1288,7 @@ function matchApiTokenFormats(text, settings) {
 }
 
 function matchUriEmbeddedCredentials(text, settings) {
+  if (!text.includes('://') || !text.includes('@')) return [];
   const matches = [];
   for (const raw of execAll(REGEX.uriEmbeddedCredentials, text)) {
     const password = raw.groups[0];
@@ -1323,7 +1409,7 @@ function normalizeRuleOverrides(value) {
   const overrides = {};
   for (const [key, action] of Object.entries(value)) {
     if (typeof key !== 'string' || key.length === 0) continue;
-    if (action !== 'ask' && action !== 'off') continue;
+    if (action !== 'ask' && action !== 'redact' && action !== 'block' && action !== 'off') continue;
     overrides[key] = action;
   }
   return overrides;
@@ -1351,7 +1437,7 @@ function validateSettings(cfg) {
     }
   };
 
-  enumOf('mode', ['ask', 'block'], 'mode must be "ask" or "block"');
+  enumOf('mode', ['ask', 'block', 'redact'], 'mode must be "ask", "block" or "redact"');
   enumOf('remember', ['session', 'turn', 'never'], 'remember must be "session", "turn" or "never"');
   enumOf('sensitivity', SENSITIVITY_LEVELS, `sensitivity must be "strict", "standard" or "relaxed"`);
   enumOf('showMatchedContent', ['popup', 'both', 'none'], 'showMatchedContent must be "popup", "both" or "none"');
@@ -1406,11 +1492,11 @@ function validateSettings(cfg) {
   const overrides = cfg.ruleOverrides;
   if (overrides !== undefined && overrides !== null) {
     if (!isPlainObject(overrides)) {
-      throw new Error('content-guard: ruleOverrides must be an object mapping ruleId to "ask" or "off"');
+      throw new Error('content-guard: ruleOverrides must be an object mapping ruleId to "ask", "redact", "block" or "off"');
     }
     for (const [ruleId, action] of Object.entries(overrides)) {
-      if (action !== 'ask' && action !== 'off') {
-        throw new Error(`content-guard: ruleOverrides["${ruleId}"] must be "ask" or "off", got ${JSON.stringify(action)}`);
+      if (action !== 'ask' && action !== 'redact' && action !== 'block' && action !== 'off') {
+        throw new Error(`content-guard: ruleOverrides["${ruleId}"] must be "ask", "redact", "block" or "off", got ${JSON.stringify(action)}`);
       }
     }
   }
@@ -1441,7 +1527,7 @@ export function normalizeSettings(config, options = {}) {
 
   return {
     enabled: boolSetting(cfg, 'enabled'),
-    mode: cfg.mode === 'block' || cfg.mode === 'ask' ? cfg.mode : defaults.mode,
+    mode: cfg.mode === 'block' || cfg.mode === 'ask' || cfg.mode === 'redact' ? cfg.mode : defaults.mode,
     timeoutMs,
     remember: ['session', 'turn', 'never'].includes(cfg.remember) ? cfg.remember : defaults.remember,
     sensitivity: SENSITIVITY_LEVELS.includes(cfg.sensitivity) ? cfg.sensitivity : defaults.sensitivity,
@@ -1498,10 +1584,17 @@ function isRuleDisabled(disabledRules, ruleId, category) {
 function isRuleEnabled(settings, ruleId, meta) {
   const override = settings.ruleOverrides[ruleId];
   if (override === 'off') return false;
-  if (override === 'ask') return true;
+  if (override === 'ask' || override === 'redact' || override === 'block') return true;
   if (isRuleDisabled(settings.disabledRules, ruleId, meta.category)) return false;
   const allowedConfidences = SENSITIVITY_PRESETS[settings.sensitivity] ?? SENSITIVITY_PRESETS.standard;
   return allowedConfidences.includes(meta.confidence);
+}
+
+export function resolveRuleAction(settings, ruleId) {
+  const override = settings?.ruleOverrides?.[ruleId];
+  if (override === 'ask' || override === 'redact' || override === 'block') return override;
+  const mode = settings?.mode;
+  return mode === 'block' || mode === 'redact' ? mode : 'ask';
 }
 
 const TEXT_MATCHERS = {
@@ -2385,4 +2478,225 @@ export function isProbablyBinary(buffer) {
     }
   }
   return true;
+}
+
+const VALUE_ONLY_REDACT_RULES = new Set([
+  'secret-assignment',
+  'uri-embedded-credentials',
+  'api-token-formats',
+]);
+
+function makeRedactionToken(ruleId, detectorId, hashHex) {
+  const tag = detectorId ? `${ruleId}:${detectorId}` : ruleId;
+  return `[REDACTED:${tag}#${hashHex.slice(0, 8)}]`;
+}
+
+function collectRedactionSpans(text, plan, options = {}) {
+  const settings = plan.settings ?? {};
+  const shouldRedactRule = typeof options.shouldRedactRule === 'function' ? options.shouldRedactRule : () => true;
+  const shouldRedactFinding = typeof options.shouldRedactFinding === 'function' ? options.shouldRedactFinding : () => true;
+  const role = options.role ?? 'user';
+  const messageId = options.messageId ?? 'req:0';
+  const messageIndex = Number.isInteger(options.messageIndex) ? options.messageIndex : undefined;
+  const blockIndex = Number.isInteger(options.blockIndex) ? options.blockIndex : 0;
+
+  const truncated = text.length > TEXT_SCAN_LIMIT;
+  const subject = truncated ? text.slice(0, TEXT_SCAN_LIMIT) : text;
+  const normalized = stripAnsiAndZeroWidth(subject);
+  const scanTarget = normalized ? normalized.text : subject;
+  const spans = [];
+  const findings = [];
+
+  for (const rule of plan.textRules ?? []) {
+    if (!shouldRedactRule(rule.id)) continue;
+    const rawMatches = rule.match(scanTarget, settings);
+    if (!Array.isArray(rawMatches)) continue;
+    for (const rawMatch of rawMatches) {
+      if (!rawMatch || typeof rawMatch !== 'object') continue;
+      const rawMatchText = typeof rawMatch.matchText === 'string' ? rawMatch.matchText : '';
+      if (rawMatchText.length === 0) continue;
+      if (isExempt(plan, rawMatchText)) continue;
+
+      const hasSecretText = typeof rawMatch.secretText === 'string' && rawMatch.secretText.length > 0
+      const tokenHash = createHash('sha256')
+        .update(hasSecretText ? rawMatch.secretText : rawMatchText)
+        .digest('hex')
+        .slice(0, 16)
+      const detectorId = rawMatch.detector && typeof rawMatch.detector === 'object' ? rawMatch.detector.id : undefined
+
+      const syntheticFinding = {
+        ruleId: rule.id,
+        category: rule.category,
+        confidence: rule.confidence ?? 'high',
+        detector: detectorId,
+        ...(hasSecretText ? { valueHash: tokenHash } : {}),
+        where: { kind: 'text', role, messageId, blockIndex, ...(messageIndex !== undefined ? { messageIndex } : {}) },
+      };
+      if (!shouldRedactFinding(syntheticFinding)) continue;
+
+      const mapped = normalized ? mapMatchToOriginal(rawMatch, normalized) : rawMatch;
+      const spanLen = normalized ? (mapped.__origSpanLength ?? mapped.matchText.length) : rawMatchText.length;
+      const origStart = mapped.index;
+      let start = origStart;
+      let end = Math.min(subject.length, origStart + spanLen);
+
+      if (VALUE_ONLY_REDACT_RULES.has(rule.id)) {
+        const hs = clampInt(mapped.highlightStart, 0, spanLen, 0);
+        const he = clampInt(mapped.highlightEnd, hs, spanLen, spanLen);
+        if (he > hs) {
+          start = origStart + hs;
+          end = Math.min(subject.length, origStart + he);
+        }
+      }
+      if (end <= start) continue;
+
+      spans.push({
+        start,
+        end,
+        replacement: makeRedactionToken(rule.id, detectorId, tokenHash),
+      });
+      findings.push(syntheticFinding);
+    }
+  }
+
+  return { subject, spans, findings, tail: truncated ? text.slice(TEXT_SCAN_LIMIT) : '' };
+}
+
+export function redactText(text, plan, options = {}) {
+  if (typeof text !== 'string' || text.length === 0 || !plan) {
+    return { text: typeof text === 'string' ? text : '', count: 0, findings: [] };
+  }
+  const { subject, spans, findings, tail } = collectRedactionSpans(text, plan, options);
+  if (spans.length === 0) return { text, count: 0, findings: [] };
+
+  spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const merged = [];
+  let lastEnd = -1;
+  for (const span of spans) {
+    if (span.start < lastEnd) continue;
+    merged.push(span);
+    lastEnd = span.end;
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const span of merged) {
+    out += subject.slice(cursor, span.start) + span.replacement;
+    cursor = span.end;
+  }
+  out += subject.slice(cursor) + tail;
+  return { text: out, count: merged.length, findings };
+}
+
+function redactJsonValue(value, plan, options) {
+  if (typeof value === 'string') {
+    const r = redactText(value, plan, options);
+    return { value: r.text, count: r.count, findings: r.findings };
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    let count = 0;
+    const findings = [];
+    const next = value.map((item) => {
+      const r = redactJsonValue(item, plan, options);
+      if (r.count > 0) {
+        changed = true;
+        count += r.count;
+        findings.push(...r.findings);
+        return r.value;
+      }
+      return item;
+    });
+    return { value: changed ? next : value, count, findings };
+  }
+  if (isPlainObject(value)) {
+    let changed = false;
+    let count = 0;
+    const findings = [];
+    const next = {};
+    for (const [k, v] of Object.entries(value)) {
+      const r = redactJsonValue(v, plan, options);
+      if (r.count > 0) {
+        changed = true;
+        count += r.count;
+        findings.push(...r.findings);
+        next[k] = r.value;
+      } else {
+        next[k] = v;
+      }
+    }
+    return { value: changed ? next : value, count, findings };
+  }
+  return { value, count: 0, findings: [] };
+}
+
+export function redactMessages(messages, plan, options = {}) {
+  if (!Array.isArray(messages) || messages.length === 0 || !plan) {
+    return { messages: Array.isArray(messages) ? messages : [], redactedCount: 0, findings: [] };
+  }
+  const settings = plan.settings ?? DEFAULT_SETTINGS;
+  let anyChanged = false;
+  let redactedCount = 0;
+  const allFindings = [];
+
+  const out = messages.map((message, messageIndex) => {
+    if (!isPlainObject(message) || !shouldScanRole(message.role, settings)) return message;
+    const messageId = messageIdOf(message, messageIndex);
+    const baseOpts = { ...options, role: message.role, messageId, messageIndex };
+
+    if (typeof message.content === 'string') {
+      const r = redactText(message.content, plan, { ...baseOpts, blockIndex: 0 });
+      if (r.count === 0) return message;
+      anyChanged = true;
+      redactedCount += r.count;
+      allFindings.push(...r.findings);
+      return { ...message, content: r.text };
+    }
+    if (!Array.isArray(message.content)) return message;
+
+    let msgChanged = false;
+    const nextContent = message.content.map((block, blockIndex) => {
+      if (!isPlainObject(block)) return block;
+      const blockOpts = { ...baseOpts, blockIndex };
+      if (block.type === 'text' && typeof block.text === 'string') {
+        const r = redactText(block.text, plan, blockOpts);
+        if (r.count === 0) return block;
+        msgChanged = true;
+        redactedCount += r.count;
+        allFindings.push(...r.findings);
+        return { ...block, text: r.text };
+      }
+      if (block.type === 'reasoning' && settings.scanReasoning && typeof block.text === 'string') {
+        const r = redactText(block.text, plan, blockOpts);
+        if (r.count === 0) return block;
+        msgChanged = true;
+        redactedCount += r.count;
+        allFindings.push(...r.findings);
+        return { ...block, text: r.text };
+      }
+      if (block.type === 'tool-call' && settings.scanToolCallArguments && block.arguments !== undefined) {
+        if (typeof block.arguments === 'string') {
+          const r = redactText(block.arguments, plan, blockOpts);
+          if (r.count === 0) return block;
+          msgChanged = true;
+          redactedCount += r.count;
+          allFindings.push(...r.findings);
+          return { ...block, arguments: r.text };
+        }
+        const r = redactJsonValue(block.arguments, plan, blockOpts);
+        if (r.count === 0) return block;
+        msgChanged = true;
+        redactedCount += r.count;
+        allFindings.push(...r.findings);
+        return { ...block, arguments: r.value };
+      }
+      return block;
+    });
+
+    if (!msgChanged) return message;
+    anyChanged = true;
+    return { ...message, content: nextContent };
+  });
+
+  return { messages: anyChanged ? out : messages, redactedCount, findings: allFindings };
 }

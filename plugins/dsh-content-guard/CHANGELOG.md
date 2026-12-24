@@ -2,6 +2,24 @@
 
 本文件记录 `dsh-content-guard` 的版本变更。更早的版本未维护变更日志。
 
+## [0.7.0] - 2026-12-24
+
+### 新增
+
+- 新增 `mode: 'redact'` 无痛静默脱敏模式：在发往模型 API 的克隆消息上将敏感片段原地替换为确定性匿名占位符（`[REDACTED:<rule>#<hash>]`），不修改原始会话对象、不中断对话、不毒化历史上下文；重复出现的同一凭证全部替换；敏感附件无法原地脱敏时自动降级为 `ask`/`block`。
+- `ruleOverrides` 扩展支持 `'ask' | 'redact' | 'block' | 'off'`，支持按规则混用策略（`block` 优先级最高）。
+- 新增 9 个国内云 / IM Webhook / 基础设施检测器：阿里云 AccessKey、腾讯云 SecretId、飞书/钉钉/企业微信机器人 Webhook、HashiCorp Vault Token、Tailscale 密钥、`.npmrc` `_authToken`、`kubeconfig` `client-key-data`（共 37 个检测器）。
+
+### 安全修复
+
+- 修复 `skipAuxiliaryCalls: false` 且 `mode: 'ask'` 时 `compaction` / `session-title` 辅助调用静默放行敏感原文的漏洞：改为自动脱敏后放行；遇不可脱敏附件按 `failClosedOnError` 拒绝。
+- 修复 `PLACEHOLDER_HINTS` 短词子串匹配导致高熵真实密码（偶含 `here`/`null`/`pwd`/`test` 等）被误放行的问题：拆分为强标记与词边界/低熵联合判定。
+
+### 性能优化
+
+- 所有 token 检测器、PEM 与 URI 匹配器加入精确锚点快速预筛，普通无密钥消息极速跳过。
+- `messageFindings` 增加 `WeakMap` 一级引用缓存并剥离缓存键中的 `messageIndex`（命中时自动重绑位置），减少历史消息重复序列化哈希与前缀偏移失效。
+
 ## [0.6.1] - 2026-12-24
 
 ### 文档
