@@ -210,7 +210,7 @@ function npmAuthEnv(options, token) {
     npm_config_fund: 'false',
     npm_config_audit: 'false',
     // HOME 里的 npm 缓存可能属主不对/不可写；与 build / publish-npmjs 保持一致。
-    npm_config_cache: process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE ?? join(tmpdir(), 'dsh-xplugin-npm-cache'),
+    npm_config_cache: process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE ?? join(tmpdir(), `dsh-xplugin-npm-cache-${process.getuid?.() ?? 'user'}`),
   }
   if (options.insecure) env.npm_config_strict_ssl = 'false'
   return env
@@ -319,8 +319,13 @@ async function main() {
 
   let plugins = loadDistPlugins()
   if (options.plugins.length > 0) {
-    plugins = plugins.filter((plugin) => options.plugins.includes(plugin.name))
-    if (plugins.length === 0) fail(`dist 里没有匹配的插件（可用：${loadDistPlugins().map((p) => p.name).join(', ')}）`)
+    const all = plugins
+    const missingNames = options.plugins.filter((name) => !all.some((plugin) => plugin.name === name))
+    if (missingNames.length > 0) {
+      fail(`dist 里没有找到以下插件：${missingNames.join(', ')}（可用：${all.map((p) => p.name).join(', ')}）`)
+    }
+    const wanted = new Set(options.plugins)
+    plugins = all.filter((plugin) => wanted.has(plugin.name))
   }
 
   log(c.bold(`\n发布到 Gitea 包注册表：${options.host}（owner=${options.owner}，type=${options.type}）`))
@@ -356,7 +361,11 @@ async function main() {
     const genericResults = results.filter((item) => item.kind === 'generic' && item.url)
     for (const item of genericResults) log(`    ${item.plugin.name}@${item.plugin.version}：${item.url}`)
     if (wantNpm) {
-      log('  npm 包（Gitea 要求 scope，发布名已改写）：')
+      log(
+        options.scope === 'none'
+          ? '  npm 包（--scope none，保留原始包名）：'
+          : `  npm 包（已重写 scope 为 @${options.scope}）：`,
+      )
       for (const item of results.filter((entry) => entry.kind === 'npm' && entry.name)) {
         log(`    ${item.name}@${item.plugin.version}`)
       }

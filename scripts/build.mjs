@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pluginsRoot = join(repoRoot, 'plugins')
 const distDir = join(repoRoot, 'dist')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-const npmCacheDir = join(tmpdir(), 'dsh-xplugin-npm-cache')
+const npmCacheDir = join(tmpdir(), `dsh-xplugin-npm-cache-${process.getuid?.() ?? 'user'}`)
 
 const colorEnabled = process.stdout.isTTY === true && !process.env.NO_COLOR
 const paint = (code, text) => (colorEnabled ? `\u001b[${code}m${text}\u001b[0m` : text)
@@ -188,6 +188,9 @@ function locateDshInstallDir(moduleName) {
 
   }
 
+  if (process.env.DSH_HOST_NODE_MODULES) {
+    candidates.push(resolve(process.env.DSH_HOST_NODE_MODULES, '..'))
+  }
   candidates.push('/usr/local/lib/node_modules/@deepseek-ai/dsh')
 
   return candidates.find(usable)
@@ -216,8 +219,27 @@ function cleanPluginArtifacts(plugin) {
   for (const output of plugin.outputs) {
     const path = join(plugin.dir, output)
     if (existsSync(path)) {
-      rmSync(path, { force: true })
+      rmSync(path, { recursive: true, force: true })
       removed.push(relative(repoRoot, path))
+    }
+  }
+  for (const moduleName of plugin.hostModules) {
+    const linkPath = join(plugin.dir, 'node_modules', moduleName)
+    try {
+      if (lstatSync(linkPath).isSymbolicLink()) {
+        rmSync(linkPath, { force: true })
+        removed.push(relative(repoRoot, linkPath))
+        const scopeDir = dirname(linkPath)
+        if (scopeDir !== join(plugin.dir, 'node_modules') && existsSync(scopeDir) && readdirSync(scopeDir).length === 0) {
+          rmSync(scopeDir, { recursive: true, force: true })
+        }
+        const nmDir = join(plugin.dir, 'node_modules')
+        if (existsSync(nmDir) && readdirSync(nmDir).length === 0) {
+          rmSync(nmDir, { recursive: true, force: true })
+        }
+      }
+    } catch {
+      // missing symlink or already cleaned
     }
   }
   return removed
@@ -253,21 +275,40 @@ const FORBIDDEN_PATTERNS = [
   { pattern: /\.tgz$/, label: 'tarball' },
 ]
 
+function globToRegExp(pattern) {
+  let out = '^'
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        out += '.*'
+        i += 1
+      } else {
+        out += '[^/]*'
+      }
+    } else if (ch === '?') {
+      out += '[^/]'
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  out += '$'
+  return new RegExp(out)
+}
+
 function checkFilesField(packageFiles, packedPaths, plugin) {
   const problems = []
-  for (const entry of packageFiles) {
-    if (!entry.includes('*')) {
-
+  for (const rawEntry of packageFiles) {
+    const entry = rawEntry.replace(/^\.\//, '').replace(/\/+$/, '')
+    if (entry === '') continue
+    if (!entry.includes('*') && !entry.includes('?')) {
       const asDirectory = [...packedPaths].some((path) => path.startsWith(`${entry}/`))
-      if (!packedPaths.has(entry) && !asDirectory) problems.push(entry)
+      if (!packedPaths.has(entry) && !asDirectory) problems.push(rawEntry)
       continue
     }
-
-    const star = entry.indexOf('*')
-    const dir = entry.slice(0, star)
-    const suffix = entry.slice(star + 1).replace(/^\*/, '')
-    const matched = [...packedPaths].some((path) => path.startsWith(dir) && path.endsWith(suffix))
-    if (!matched) problems.push(entry)
+    const matcher = globToRegExp(entry)
+    const matched = [...packedPaths].some((path) => matcher.test(path))
+    if (!matched) problems.push(rawEntry)
   }
   if (problems.length > 0) {
     fail(`插件 ${plugin.pkg.name} 的 tarball 缺少 package.json files 声明的路径：\n  - ${problems.join('\n  - ')}`)
@@ -302,7 +343,9 @@ function packPlugin(plugin) {
   let info
   try {
     const parsed = JSON.parse(stdout)
-    info = Array.isArray(parsed) ? parsed[0] : parsed
+    info = Array.isArray(parsed)
+      ? parsed[0]
+      : (parsed?.[name] ?? (typeof parsed?.filename === 'string' ? parsed : Object.values(parsed ?? {})[0]))
   } catch (error) {
     fail(`插件 ${name} 无法解析 npm pack --json 输出：${error.message}\n----- stdout -----\n${stdout}`)
   }
@@ -347,14 +390,27 @@ function packPlugin(plugin) {
   }
 }
 
-function writeManifest(records) {
+function writeManifest(records, { merge = false } = {}) {
+  const path = join(distDir, 'manifest.json')
+  let merged = records
+  if (merge && existsSync(path)) {
+    try {
+      const existing = JSON.parse(readFileSync(path, 'utf8'))
+      if (Array.isArray(existing?.plugins)) {
+        const byName = new Map(existing.plugins.map((entry) => [entry.name, entry]))
+        for (const rec of records) byName.set(rec.name, rec)
+        merged = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+      }
+    } catch {
+      // ignore corrupted existing manifest and overwrite cleanly
+    }
+  }
   const manifest = {
     schemaVersion: 1,
     generatedBy: 'scripts/build.mjs',
     builtAt: new Date().toISOString(),
-    plugins: records.map(({ name, version, tarball, bytes, sha256, files }) => ({ name, version, tarball, bytes, sha256, files })),
+    plugins: merged.map(({ name, version, tarball, bytes, sha256, files }) => ({ name, version, tarball, bytes, sha256, files })),
   }
-  const path = join(distDir, 'manifest.json')
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`)
   return path
 }
@@ -385,7 +441,6 @@ function main() {
   }
 
   if (options.pack && options.plugins.length === 0 && existsSync(distDir)) {
-
     rmSync(distDir, { recursive: true, force: true })
   }
 
@@ -432,7 +487,7 @@ function main() {
     fail('没有生成任何 tarball')
   }
   if (options.pack && records.length > 0) {
-    const manifestPath = writeManifest(records)
+    const manifestPath = writeManifest(records, { merge: options.plugins.length > 0 })
     log(`\n${c.green('✓')} 打包清单：${relative(repoRoot, manifestPath)}`)
   }
 

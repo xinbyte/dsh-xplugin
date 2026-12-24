@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +9,17 @@ const ASSETS = new Map([
   ['/SymbolsNerdFontMono-Regular.ttf', { file: 'SymbolsNerdFontMono-Regular.ttf', type: 'font/ttf' }],
 ])
 
+export const name = 'terminal-appearance'
+
 export const inject = ['webServer']
+
+function matchesIfNoneMatch(headerValue, etag) {
+  if (typeof headerValue !== 'string' || headerValue.trim() === '') return false
+  return headerValue
+    .split(',')
+    .map((part) => part.trim())
+    .some((tag) => tag === '*' || tag === etag || tag === `W/${etag}`)
+}
 
 export function apply(ctx) {
   const assetsDir = join(dirname(dirname(fileURLToPath(import.meta.url))), 'assets')
@@ -17,7 +28,10 @@ export function apply(ctx) {
   const readAsset = (fileName) => {
     let pending = cache.get(fileName)
     if (pending === undefined) {
-      pending = readFile(join(assetsDir, fileName))
+      pending = readFile(join(assetsDir, fileName)).then((body) => ({
+        body,
+        etag: `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`,
+      }))
       cache.set(fileName, pending)
       pending.catch(() => cache.delete(fileName))
     }
@@ -25,8 +39,8 @@ export function apply(ctx) {
   }
 
   ctx.effect(
-    () =>
-      ctx.webServer.register({
+    () => {
+      const disposeRoute = ctx.webServer.register({
         kind: 'prefix',
         path: ROUTE_PREFIX,
         handler: async (req, res) => {
@@ -54,24 +68,38 @@ export function apply(ctx) {
             res.end()
             return
           }
-          let body
+          let loaded
           try {
-            body = await readAsset(asset.file)
+            loaded = await readAsset(asset.file)
           } catch (error) {
             ctx.logger?.warn?.(`terminal-appearance: cannot read ${asset.file}: ${error.message}`)
             res.writeHead(500)
             res.end()
             return
           }
-          res.writeHead(200, {
-            'content-type': asset.type,
-            'content-length': String(body.byteLength),
+          const commonHeaders = {
+            etag: loaded.etag,
             'cache-control': 'public, max-age=31536000, immutable',
             'x-content-type-options': 'nosniff',
+          }
+          if (matchesIfNoneMatch(req.headers?.['if-none-match'], loaded.etag)) {
+            res.writeHead(304, commonHeaders)
+            res.end()
+            return
+          }
+          res.writeHead(200, {
+            ...commonHeaders,
+            'content-type': asset.type,
+            'content-length': String(loaded.body.byteLength),
           })
-          res.end(req.method === 'HEAD' ? undefined : body)
+          res.end(req.method === 'HEAD' ? undefined : loaded.body)
         },
-      }),
+      })
+      return () => {
+        disposeRoute?.()
+        cache.clear()
+      }
+    },
     'terminal-appearance: bundled font route',
   )
 }

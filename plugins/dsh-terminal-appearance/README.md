@@ -16,8 +16,10 @@
 
 - 插件控件（按钮、开关、图标）由 `src/client.js` 自持，不依赖 `@deepseek-ai/dsh-client-ui-primitives`；样式全部使用 `dta_` 前缀隔离。
 - 样式表不在模块加载时注入，而是在插件 `apply()` 的 effect 中注册，并在卸载/HMR 清理时移除；重复注册会清掉同名的陈旧样式标签。
-- 构建脚本把字体的 SHA-256 注入字体 URL（`?v=<sha256>`），因此字体内容变化后 URL 随之变化，可安全沿用长期 `immutable` 缓存；宿主路由按 pathname 匹配，忽略 query 仍能取到文件。
-- xterm chunk 加载失败时终端区域显示本地化错误提示和「重试」按钮，而不是空白画面。
+- 构建脚本把字体的 SHA-256 注入字体 URL（`?v=<sha256>`），因此字体内容变化后 URL 随之变化，可安全沿用长期 `immutable` 缓存；服务端同时返回 `ETag` 并响应 `If-None-Match`（`304 Not Modified`），卸载时清理内存缓存。
+- 字体加载优化：`@font-face` 声明 Nerd Font 私用区 `unicode-range`；`document.fonts.load()` 在样式表注册后且仅当 `nerdFont: true` 时执行，组件卸载后不再触发刷新；多标签页通过 `storage` 事件同步外观设置。
+- 渲染性能：`observeTerminalCursor` 优先读取 `terminal.buffer.active`（零 DOM 读/零回流，rAF 合并并脏值检查 CSS 变量），无 buffer 时回退 DOM `getComputedStyle`；`fitScreen` 对未变化的行列去重，`ResizeObserver` 触发的 `model.resize` 采用 60ms 尾随防抖；xterm v6 开启 `customGlyphs` 与 `rescaleOverlappingGlyphs`。
+- xterm chunk 加载失败时终端区域显示本地化错误提示和「重试」按钮（15 秒超时兜底），而不是空白画面；`retry()` 不会重置已成功加载的共享模块。
 
 ## 构建
 
@@ -30,7 +32,7 @@ npm run build
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-terminal-appearance@0.1.4
+dsh plugin --profile web add dsh-terminal-appearance@0.1.5
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-terminal-appearance`。

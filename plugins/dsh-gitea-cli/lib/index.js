@@ -23,7 +23,33 @@ const PREAMBLE_PATH = join(PACKAGE_DIR, 'skills', 'PLUGIN.md')
 
 const FRONTMATTER_OPEN = /^---[ \t]*\r?\n/
 const FRONTMATTER_CLOSE = /^---[ \t]*(?:\r?\n|$)/m
-const BLOCK_HEADER = /^([>|])(?:([1-9])([+-])?|([+-])([1-9])?)?$/
+const BLOCK_HEADER = /^([>|])(?:([1-9])([+-])?|([+-])([1-9])?)?(?:[ \t]+#.*)?$/
+const STRICT_SKILL_KEYS = new Set(['name', 'description', 'license'])
+const RAPID_EDIT_WINDOW_MS = 2000
+const sha256Cache = new Map()
+const SHA256_CACHE_LIMIT = 16
+
+function normalizeRuntimePlatform(runtime) {
+	const platform = runtime?.platform ?? process.platform
+	const rawArch = runtime?.arch ?? process.arch
+	const archMap = { x64: 'amd64', ia32: '386', arm64: 'arm64' }
+	const arch = archMap[rawArch] ?? rawArch
+	return `${platform}-${arch}`
+}
+
+function normalizeDeclaredPlatform(value) {
+	if (typeof value !== 'string' || value.trim() === '') return null
+	const parts = value.trim().toLowerCase().split(/[-/]+/)
+	if (parts.length < 2) return value.trim().toLowerCase()
+	const archMap = { x86_64: 'amd64', x64: 'amd64', aarch64: 'arm64' }
+	const os = parts[0]
+	const arch = archMap[parts[1]] ?? parts[1]
+	return `${os}-${arch}`
+}
+
+function statSignature(stats) {
+	return `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}:${stats.ino}`
+}
 
 export function shellQuote(value) {
 	return `'${String(value).replaceAll("'", "'\\''")}'`
@@ -61,11 +87,27 @@ export function loadGtVersion(path = GT_VERSION_INFO) {
 	}
 }
 
-function sha256File(path) {
-	return createHash('sha256').update(readFileSync(path)).digest('hex')
+function sha256FileCached(path, stats) {
+	const signature = statSignature(stats)
+	const cached = sha256Cache.get(path)
+	const recentlyModified = Date.now() - stats.mtimeMs < RAPID_EDIT_WINDOW_MS
+	if (cached !== undefined && cached.signature === signature && !recentlyModified) {
+		sha256Cache.delete(path)
+		sha256Cache.set(path, cached)
+		return { sha256: cached.sha256, cached: true }
+	}
+	const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
+	if (sha256Cache.has(path)) sha256Cache.delete(path)
+	sha256Cache.set(path, { signature, sha256 })
+	while (sha256Cache.size > SHA256_CACHE_LIMIT) {
+		const oldest = sha256Cache.keys().next()
+		if (oldest.done) break
+		sha256Cache.delete(oldest.value)
+	}
+	return { sha256, cached: false }
 }
 
-export function validateGtBinary({ binaryPath = GT_BINARY, versionInfoPath = GT_VERSION_INFO } = {}) {
+export function validateGtBinary({ binaryPath = GT_BINARY, versionInfoPath = GT_VERSION_INFO, runtime } = {}) {
 	let stats
 	try {
 		stats = statSync(binaryPath)
@@ -110,9 +152,23 @@ export function validateGtBinary({ binaryPath = GT_BINARY, versionInfoPath = GT_
 			message: errorMessage(error),
 		}
 	}
-	let actualSha256
+	const declaredPlatform = normalizeDeclaredPlatform(info.platform)
+	const actualPlatform = normalizeRuntimePlatform(runtime)
+	if (declaredPlatform !== null && declaredPlatform !== actualPlatform) {
+		return {
+			ok: false,
+			reason: 'platform-mismatch',
+			binaryPath,
+			versionInfoPath,
+			info,
+			expectedPlatform: declaredPlatform,
+			actualPlatform,
+			message: `内置 gt 二进制平台不匹配：需要 ${declaredPlatform}，当前运行时为 ${actualPlatform}`,
+		}
+	}
+	let hashed
 	try {
-		actualSha256 = sha256File(binaryPath)
+		hashed = sha256FileCached(binaryPath, stats)
 	} catch (error) {
 		return {
 			ok: false,
@@ -122,7 +178,8 @@ export function validateGtBinary({ binaryPath = GT_BINARY, versionInfoPath = GT_
 			message: `无法读取内置 gt 二进制以校验 SHA-256（${binaryPath}）：${errorMessage(error)}`,
 		}
 	}
-	if (actualSha256 !== info.sha256) {
+	if (hashed.sha256 !== info.sha256) {
+		sha256Cache.delete(binaryPath)
 		return {
 			ok: false,
 			reason: 'sha256-mismatch',
@@ -130,11 +187,11 @@ export function validateGtBinary({ binaryPath = GT_BINARY, versionInfoPath = GT_
 			versionInfoPath,
 			info,
 			expectedSha256: info.sha256,
-			actualSha256,
-			message: `内置 gt 二进制 SHA-256 与版本元数据不一致（${binaryPath}）：期望 ${info.sha256}，实际 ${actualSha256}`,
+			actualSha256: hashed.sha256,
+			message: `内置 gt 二进制 SHA-256 与版本元数据不一致（${binaryPath}）：期望 ${info.sha256}，实际 ${hashed.sha256}`,
 		}
 	}
-	return { ok: true, binaryPath, versionInfoPath, info, sha256: actualSha256 }
+	return { ok: true, binaryPath, versionInfoPath, info, sha256: hashed.sha256, hashCached: hashed.cached }
 }
 
 function isBlank(line) {
@@ -407,6 +464,13 @@ export function parseSkillDocument(text) {
 			}
 			const continuation = collectPlainContinuation(lines, i, raw)
 			i = continuation.next
+			if (!STRICT_SKILL_KEYS.has(key)) {
+				const isFlow = raw.startsWith('[') || raw.startsWith('{')
+				const hasNested = continuation.lines.some((line) => line !== '' && isNestedStructure(line))
+				if (isFlow || hasNested) {
+					continue
+				}
+			}
 			meta[key] = parsePlainScalar(raw, continuation.lines, lineNo)
 		}
 	} catch (error) {

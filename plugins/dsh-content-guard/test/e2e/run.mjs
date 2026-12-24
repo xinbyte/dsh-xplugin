@@ -91,7 +91,7 @@ const FALSE_POSITIVE_CORPUS = [
 	{
 		id: 'F8-env-dump',
 		title: 'F8: an env dump line such as PWD=/data/... is a path, not a secret',
-		prompt: 'PWD=/data/dsh/home/dsh-set-workstation\nHOME=/data/dsh/home\nSHELL=/bin/bash',
+		prompt: 'PWD=/home/user/workspace\nHOME=/home/user\nSHELL=/bin/bash',
 	},
 	{
 		id: 'F9-doc-url-placeholder',
