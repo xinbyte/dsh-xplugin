@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Terminal appearance",
-    "description": "Color schemes and Nerd Font glyphs for the right Sidebar terminal. Under Settings → General → Terminal appearance, choose one of 12 palettes or follow the DSH interface, and toggle the bundled Nerd Font symbols face. Terminal font and size stay under Font; the terminal falls back to the DSH default appearance when the plugin is disabled."
+    "description": "Provides WOFF2 Nerd Font icons, dual light/dark palettes, configurable contrast, cursor style/line height, Ctrl/Cmd+Click web links, and terminal search for the right Sidebar terminal."
   }
 }

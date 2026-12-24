@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
 
 		const NERD_FONT_FAMILY = 'DSH Nerd Font Symbols'
 
-		const NERD_FONT_URL = '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=__NERD_FONT_HASH__'
+		const NERD_FONT_URL = '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2?v=__NERD_FONT_HASH__'
 
 		const FALLBACK_FONT_STACK = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
@@ -37,11 +37,18 @@ window.__ModuleLoader__.load({
 		const NERD_FONT_UNICODE_RANGE = 'U+E000-E00A, U+E0A0-E0C8, U+E0CA, U+E0CC-E0D7, U+E200-E2A9, U+E300-E3E3, U+E5FA-E6B7, U+E700-E8EF, U+EA60-EC1E, U+ED00-EFCE, U+F000-F2FF, U+F300-F381, U+F400-F533, U+F0001-F1AF0'
 
 		const TERMINAL_CSS = `
-@font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("truetype");font-weight:normal;font-style:normal;font-display:swap;unicode-range:${NERD_FONT_UNICODE_RANGE}}
+@font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("woff2");font-weight:normal;font-style:normal;font-display:swap;unicode-range:${NERD_FONT_UNICODE_RANGE}}
 .dta_root{box-sizing:border-box;height:100%;min-height:0;color:var(--dsw-alias-label-primary);flex-direction:column;flex:1;padding-top:8px;font-size:13px;display:flex}
+.dta_screenWrap{position:relative;min-width:0;min-height:0;flex:1;display:flex;flex-direction:column}
 .dta_screen{min-width:0;min-height:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);flex:1;padding:8px;overflow:hidden}
 .dta_screen .xterm{height:100%}
 .dta_screen .xterm-viewport{background:var(--dta-terminal-bg,var(--dsw-alias-bg-base))}
+.dta_searchBar{position:absolute;top:8px;right:12px;z-index:10;display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-2);box-shadow:0 4px 12px rgba(0,0,0,.22)}
+.dta_searchInput{width:150px;height:24px;padding:0 6px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;outline:none}
+.dta_searchInput:focus-visible{border-color:var(--dsw-alias-state-business-primary)}
+.dta_searchCount{font-size:11px;color:var(--dsw-alias-label-tertiary);padding:0 4px;white-space:nowrap}
+.dta_searchBtn{border:none;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 5px;border-radius:var(--dsw-radius-sm);font:inherit;font-size:12px;line-height:1}
+.dta_searchBtn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dta_status{background:var(--dsw-alias-bg-l2);flex-wrap:wrap;align-items:center;gap:8px;padding:5px 12px;display:flex}
 .dta_error{overflow-wrap:anywhere;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-l2);margin:0;padding:10px 12px}
 .dta_empty{text-align:center;flex-direction:column;flex:1;justify-content:center;align-items:center;gap:16px;min-height:0;padding:24px;display:flex;overflow:auto}
@@ -55,12 +62,18 @@ window.__ModuleLoader__.load({
 .dta_screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline{border-bottom-color:var(--terminal-cursor)}
 .dta_screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block.xterm-cursor-blink{animation:1s step-end infinite dta_terminal-cursor-blink}
 @keyframes dta_terminal-cursor-blink{0%{background-color:var(--terminal-cursor);color:var(--terminal-cursor-accent)}50%{background-color:var(--terminal-cursor-cell-background);color:var(--terminal-cursor-cell-foreground)}}
-.dta_settingsRow{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:center;gap:24px;padding:16px 0;display:flex}
-.dta_settingsText{flex-direction:column;flex:1;gap:4px;min-width:0;display:flex}
+.dta_settingsRow{border-bottom:.5px solid var(--dsw-alias-border-l2);align-items:flex-start;gap:24px;padding:16px 0;display:flex;flex-wrap:wrap}
+.dta_settingsText{flex-direction:column;flex:1 1 280px;gap:8px;min-width:0;display:flex}
 .dta_settingsTitle{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}
 .dta_settingsDesc{color:var(--dsw-alias-label-tertiary);font-size:12px;font-weight:400;line-height:18px}
-.dta_preview{font-family:"${NERD_FONT_FAMILY}",monospace;font-size:16px;line-height:22px;letter-spacing:2px;color:var(--dsw-alias-label-secondary)}
-.dta_settingsControls{align-items:center;gap:16px;flex-wrap:wrap;justify-content:flex-end;display:flex}
+.dta_preview{font-family:"${NERD_FONT_FAMILY}",monospace;font-size:14px;line-height:20px;letter-spacing:2px;color:var(--dsw-alias-label-secondary)}
+.dta_termPreview{box-sizing:border-box;width:100%;max-width:440px;border-radius:10px;border:.5px solid var(--dsw-alias-border-l3);overflow:hidden;font-family:"${NERD_FONT_FAMILY}",${FALLBACK_FONT_STACK};font-size:12px}
+.dta_termPreviewBar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:rgba(127,127,127,.12)}
+.dta_termPreviewDot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.dta_termPreviewBody{padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.dta_termPreviewLine{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.dta_termPreviewCursor{display:inline-block;vertical-align:text-bottom;margin-left:2px}
+.dta_settingsControls{align-items:center;gap:12px 16px;flex-wrap:wrap;justify-content:flex-end;display:flex;flex:1 1 280px}
 .dta_field{align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12px;display:inline-flex}
 .dta_select{border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;height:32px;padding:0 8px;outline:none}
 .dta_select:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
@@ -186,6 +199,20 @@ window.__ModuleLoader__.load({
 			schemeAyuMirage: 'Ayu Mirage',
 			nerdFont: 'Nerd Font 图标',
 			previewLabel: 'Nerd Font 预览',
+			lightSchemeLabel: '浅色界面配色',
+			darkSchemeLabel: '深色界面配色',
+			schemeFollowHost: '跟随界面默认',
+			highContrastLabel: '高对比度 (4.5:1)',
+			cursorStyleLabel: '光标样式',
+			cursorBlock: '方块',
+			cursorBar: '竖线',
+			cursorUnderline: '下划线',
+			cursorBlinkLabel: '光标闪烁',
+			lineHeightLabel: '行高',
+			searchPlaceholder: '搜索终端输出…',
+			searchPrev: '上一个',
+			searchNext: '下一个',
+			searchClose: '关闭搜索',
 		}
 
 		const en = {
@@ -232,17 +259,88 @@ window.__ModuleLoader__.load({
 			schemeAyuMirage: 'Ayu Mirage',
 			nerdFont: 'Nerd Font icons',
 			previewLabel: 'Nerd Font preview',
+			lightSchemeLabel: 'Light UI scheme',
+			darkSchemeLabel: 'Dark UI scheme',
+			schemeFollowHost: 'Follow host default',
+			highContrastLabel: 'High contrast (4.5:1)',
+			cursorStyleLabel: 'Cursor style',
+			cursorBlock: 'Block',
+			cursorBar: 'Bar',
+			cursorUnderline: 'Underline',
+			cursorBlinkLabel: 'Cursor blink',
+			lineHeightLabel: 'Line height',
+			searchPlaceholder: 'Search terminal…',
+			searchPrev: 'Previous',
+			searchNext: 'Next',
+			searchClose: 'Close search',
 		}
 
-		const DEFAULT_APPEARANCE = Object.freeze({ scheme: 'auto', nerdFont: true })
+		const CURSOR_STYLES = ['block', 'bar', 'underline']
+		const DEFAULT_APPEARANCE = Object.freeze({
+			scheme: 'auto',
+			lightScheme: 'auto',
+			darkScheme: 'auto',
+			nerdFont: true,
+			highContrast: false,
+			cursorStyle: 'block',
+			cursorBlink: true,
+			lineHeight: 1.0,
+		})
+
+		function normalizeOptionalScheme(raw) {
+			return typeof raw === 'string' && (raw === 'auto' || SCHEME_BY_ID.has(raw)) ? raw : 'auto'
+		}
+
+		function normalizeLineHeight(raw) {
+			const num = Number(raw)
+			if (!Number.isFinite(num)) return DEFAULT_APPEARANCE.lineHeight
+			const clamped = Math.min(1.6, Math.max(1.0, num))
+			return Math.round(clamped * 100) / 100
+		}
 
 		function normalizeAppearance(raw) {
 			const value = raw !== null && typeof raw === 'object' ? raw : {}
-			const scheme =
-				typeof value.scheme === 'string' && (value.scheme === 'auto' || SCHEME_BY_ID.has(value.scheme))
-					? value.scheme
-					: DEFAULT_APPEARANCE.scheme
-			return { scheme, nerdFont: value.nerdFont !== false }
+			const scheme = normalizeOptionalScheme(value.scheme)
+			const lightScheme = normalizeOptionalScheme(value.lightScheme)
+			const darkScheme = normalizeOptionalScheme(value.darkScheme)
+			const cursorStyle = CURSOR_STYLES.includes(value.cursorStyle)
+				? value.cursorStyle
+				: DEFAULT_APPEARANCE.cursorStyle
+			return {
+				scheme,
+				lightScheme,
+				darkScheme,
+				nerdFont: value.nerdFont !== false,
+				highContrast: value.highContrast === true,
+				cursorStyle,
+				cursorBlink: value.cursorBlink !== false,
+				lineHeight: normalizeLineHeight(value.lineHeight),
+			}
+		}
+
+		function appearanceEquals(a, b) {
+			return (
+				a.scheme === b.scheme &&
+				a.lightScheme === b.lightScheme &&
+				a.darkScheme === b.darkScheme &&
+				a.nerdFont === b.nerdFont &&
+				a.highContrast === b.highContrast &&
+				a.cursorStyle === b.cursorStyle &&
+				a.cursorBlink === b.cursorBlink &&
+				a.lineHeight === b.lineHeight
+			)
+		}
+
+		function resolveEffectiveScheme(current, hostColorScheme) {
+			if (current === null || current === undefined) return undefined
+			if (current.scheme !== 'auto') return SCHEME_BY_ID.get(current.scheme)
+			const preferredId = hostColorScheme === 'light' ? current.lightScheme : current.darkScheme
+			return preferredId !== 'auto' ? SCHEME_BY_ID.get(preferredId) : undefined
+		}
+
+		function resolveContrastRatio(current, effectiveScheme) {
+			if (current?.highContrast === true) return 4.5
+			return effectiveScheme === undefined ? 4.5 : 1
 		}
 
 		function readAppearance() {
@@ -269,7 +367,7 @@ window.__ModuleLoader__.load({
 
 		function setAppearance(patch) {
 			const next = normalizeAppearance({ ...appearance, ...patch })
-			if (next.scheme === appearance.scheme && next.nerdFont === appearance.nerdFont) return
+			if (appearanceEquals(next, appearance)) return
 			appearance = Object.freeze(next)
 			try {
 				globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(appearance))
@@ -281,6 +379,33 @@ window.__ModuleLoader__.load({
 
 		function useAppearance() {
 			return React.useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance)
+		}
+
+		let hostColorScheme = 'dark'
+		const hostThemeListeners = new Set()
+
+		function normalizeHostColorScheme(raw) {
+			return raw === 'light' ? 'light' : 'dark'
+		}
+
+		function getHostColorScheme() {
+			return hostColorScheme
+		}
+
+		function setHostColorScheme(raw) {
+			const next = normalizeHostColorScheme(raw)
+			if (next === hostColorScheme) return
+			hostColorScheme = next
+			for (const listener of [...hostThemeListeners]) listener()
+		}
+
+		function subscribeHostColorScheme(listener) {
+			hostThemeListeners.add(listener)
+			return () => hostThemeListeners.delete(listener)
+		}
+
+		function useHostColorScheme() {
+			return React.useSyncExternalStore(subscribeHostColorScheme, getHostColorScheme, getHostColorScheme)
 		}
 
 		function hexToRgb(hex) {
@@ -455,16 +580,34 @@ window.__ModuleLoader__.load({
 			return { ...state, retry }
 		}
 
+		function measureCellFromDom(element) {
+			try {
+				const measurer = element?.querySelector?.('.xterm-char-measure-element')
+				const rect = measurer?.getBoundingClientRect?.()
+				const width = Number(rect?.width)
+				const height = Number(rect?.height)
+				if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+					return { width, height }
+				}
+			} catch {
+				// ignore DOM fallback errors
+			}
+			return undefined
+		}
+
 		function proposeDimensions(terminal) {
 			const element = terminal?.element
 			const parent = element?.parentElement
 			if (element === null || element === undefined || parent === null || parent === undefined) return undefined
 			const dimensions = terminal?._core?._renderService?.dimensions
 			const cell = dimensions?.css?.cell
-			const cellWidth = Number(cell?.width)
-			const cellHeight = Number(cell?.height)
+			let cellWidth = Number(cell?.width)
+			let cellHeight = Number(cell?.height)
 			if (!Number.isFinite(cellWidth) || !Number.isFinite(cellHeight) || cellWidth <= 0 || cellHeight <= 0) {
-				return undefined
+				const fallback = measureCellFromDom(element)
+				if (fallback === undefined) return undefined
+				cellWidth = fallback.width
+				cellHeight = fallback.height
 			}
 			const options = terminal?.options ?? {}
 			const scrollbarWidth = options.scrollback === 0 ? 0 : options.overviewRuler?.width || 14
@@ -783,6 +926,177 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		const URL_MATCH_PATTERN = /https?:\/\/[^\s"'<>()[\]{}]+/gu
+
+		function extractUrlLinks(text) {
+			if (typeof text !== 'string' || !text.includes('://')) return []
+			const results = []
+			URL_MATCH_PATTERN.lastIndex = 0
+			let match
+			while ((match = URL_MATCH_PATTERN.exec(text)) !== null) {
+				let url = match[0]
+				while (url.length > 0 && /[.,;:!?]$/u.test(url)) url = url.slice(0, -1)
+				if (!/^https?:\/\/\S+$/iu.test(url)) continue
+				results.push({ start: match.index, end: match.index + url.length, url })
+			}
+			return results
+		}
+
+		function openExternalUrl(url) {
+			if (typeof url !== 'string' || !/^https?:\/\//iu.test(url)) return
+			try {
+				globalThis.open?.(url, '_blank', 'noopener,noreferrer')
+			} catch {
+				// ignore blocked popup / missing window.open
+			}
+		}
+
+		function registerWebLinksProvider(emulator) {
+			if (typeof emulator?.registerLinkProvider !== 'function') return { dispose() {} }
+			return emulator.registerLinkProvider({
+				provideLinks(lineNumber, callback) {
+					try {
+						const buffer = emulator?.buffer?.active
+						const line = buffer?.getLine?.(lineNumber - 1)
+						if (line === undefined || line === null || typeof line.translateToString !== 'function') {
+							callback(undefined)
+							return
+						}
+						const text = line.translateToString(true)
+						const matches = extractUrlLinks(text)
+						if (matches.length === 0) {
+							callback(undefined)
+							return
+						}
+						callback(
+							matches.map((item) => ({
+								range: {
+									start: { x: item.start + 1, y: lineNumber },
+									end: { x: item.end, y: lineNumber },
+								},
+								text: item.url,
+								activate(event, uri) {
+									if (event && !event.ctrlKey && !event.metaKey) return
+									openExternalUrl(uri)
+								},
+							})),
+						)
+					} catch {
+						callback(undefined)
+					}
+				},
+			})
+		}
+
+		function findBufferMatches(terminal, query) {
+			if (typeof query !== 'string' || query.length === 0) return []
+			const active = terminal?.buffer?.active
+			if (active === undefined || active === null || typeof active.getLine !== 'function') return []
+			const length = Number(active.length)
+			if (!Number.isFinite(length) || length <= 0) return []
+			const needle = query.toLowerCase()
+			const matches = []
+			const MAX_MATCHES = 500
+			for (let row = 0; row < length && matches.length < MAX_MATCHES; row += 1) {
+				const line = active.getLine(row)
+				if (line === undefined || line === null || typeof line.translateToString !== 'function') continue
+				const haystack = line.translateToString(true).toLowerCase()
+				let fromIndex = 0
+				while (matches.length < MAX_MATCHES) {
+					const col = haystack.indexOf(needle, fromIndex)
+					if (col === -1) break
+					matches.push({ row, col, length: query.length })
+					fromIndex = col + Math.max(1, needle.length)
+				}
+			}
+			return matches
+		}
+
+		function TerminalSearchBar({ query, matchCount, activeIndex, onQueryChange, onPrev, onNext, onClose, t }) {
+			const inputRef = React.useRef(null)
+			React.useEffect(() => {
+				inputRef.current?.focus?.()
+				inputRef.current?.select?.()
+			}, [])
+			const translate = typeof t === 'function' ? t : (key) => key
+			const countText =
+				query.length === 0
+					? ''
+					: matchCount === 0
+						? '0/0'
+						: `${activeIndex + 1}/${matchCount}`
+			return h(
+				'div',
+				{ className: 'dta_searchBar', role: 'search' },
+				h('input', {
+					ref: inputRef,
+					className: 'dta_searchInput',
+					type: 'text',
+					value: query,
+					placeholder: translate('searchPlaceholder'),
+					'aria-label': translate('searchPlaceholder'),
+					onChange: (event) => onQueryChange(event.currentTarget.value),
+					onKeyDown: (event) => {
+						event.stopPropagation?.()
+						if (event.key === 'Escape') {
+							event.preventDefault?.()
+							onClose()
+						} else if (event.key === 'Enter') {
+							event.preventDefault?.()
+							if (event.shiftKey) onPrev()
+							else onNext()
+						}
+					},
+				}),
+				countText !== '' ? h('span', { className: 'dta_searchCount' }, countText) : null,
+				h(
+					'button',
+					{
+						type: 'button',
+						className: 'dta_searchBtn',
+						title: translate('searchPrev'),
+						'aria-label': translate('searchPrev'),
+						onClick: onPrev,
+					},
+					'↑',
+				),
+				h(
+					'button',
+					{
+						type: 'button',
+						className: 'dta_searchBtn',
+						title: translate('searchNext'),
+						'aria-label': translate('searchNext'),
+						onClick: onNext,
+					},
+					'↓',
+				),
+				h(
+					'button',
+					{
+						type: 'button',
+						className: 'dta_searchBtn',
+						title: translate('searchClose'),
+						'aria-label': translate('searchClose'),
+						onClick: onClose,
+					},
+					'×',
+				),
+			)
+		}
+
+		function reloadNerdFontIntoTerminal(emulator, shouldLoad, isDisposed) {
+			if (!shouldLoad || globalThis.document?.fonts === undefined) return
+			globalThis.document.fonts
+				.load(`16px "${NERD_FONT_FAMILY}"`)
+				.then(() => {
+					if (isDisposed()) return
+					emulator.clearTextureAtlas?.()
+					emulator.refresh?.(0, Math.max(0, (emulator.rows ?? 1) - 1))
+				})
+				.catch(() => {})
+		}
+
 		function TerminalScreen({ state, model, visible, label, theme, t }) {
 			const currentAppearance = useAppearance()
 			const xtermState = useXterm()
@@ -790,24 +1104,79 @@ window.__ModuleLoader__.load({
 			const host = React.useRef(null)
 			const terminal = React.useRef(undefined)
 			const lastRevision = React.useRef(0)
+			const prevNerdFont = React.useRef(currentAppearance.nerdFont)
 			const live = React.useRef({ state, visible })
 			live.current = { state, visible }
 
-			const scheme =
-				currentAppearance.scheme === 'auto' ? undefined : SCHEME_BY_ID.get(currentAppearance.scheme)
+			const [searchOpen, setSearchOpen] = React.useState(false)
+			const [searchQuery, setSearchQuery] = React.useState('')
+			const [searchState, setSearchState] = React.useState({ matches: [], index: 0 })
+
+			const scheme = resolveEffectiveScheme(currentAppearance, theme?.active?.colorScheme)
+			const contrastRatio = resolveContrastRatio(currentAppearance, scheme)
 			const fontFamily = terminalFontFamily(theme.fontFamilies.terminal, currentAppearance.nerdFont)
 			const fontSize = theme.fontSizes.terminal
-			const latest = React.useRef({ scheme, fontFamily, fontSize, cursor: '#ffffff' })
-			latest.current = { scheme, fontFamily, fontSize, cursor: latest.current.cursor }
+			const latest = React.useRef({
+				scheme,
+				contrastRatio,
+				fontFamily,
+				fontSize,
+				cursorStyle: currentAppearance.cursorStyle,
+				cursorBlink: currentAppearance.cursorBlink,
+				lineHeight: currentAppearance.lineHeight,
+				cursor: '#ffffff',
+			})
+			latest.current = {
+				scheme,
+				contrastRatio,
+				fontFamily,
+				fontSize,
+				cursorStyle: currentAppearance.cursorStyle,
+				cursorBlink: currentAppearance.cursorBlink,
+				lineHeight: currentAppearance.lineHeight,
+				cursor: latest.current.cursor,
+			}
 
 			const applyTheme = React.useRef(() => {})
+
+			const focusMatch = (matches, index) => {
+				const emulator = terminal.current
+				const match = matches[index]
+				if (emulator === undefined || match === undefined) return
+				emulator.select?.(match.col, match.row, match.length)
+				emulator.scrollToLine?.(Math.max(0, match.row - Math.floor((emulator.rows ?? 1) / 3)))
+			}
+
+			const updateSearchQuery = (nextQuery) => {
+				setSearchQuery(nextQuery)
+				const matches = findBufferMatches(terminal.current, nextQuery)
+				const index = matches.length > 0 ? matches.length - 1 : 0
+				setSearchState({ matches, index })
+				if (matches.length > 0) focusMatch(matches, index)
+				else terminal.current?.clearSelection?.()
+			}
+
+			const stepSearch = (delta) => {
+				const matches = searchState.matches
+				if (matches.length === 0) return
+				const nextIndex = (searchState.index + delta + matches.length) % matches.length
+				setSearchState({ matches, index: nextIndex })
+				focusMatch(matches, nextIndex)
+			}
+
+			const closeSearch = () => {
+				setSearchOpen(false)
+				terminal.current?.focus?.()
+			}
 
 			React.useLayoutEffect(() => {
 				if (xterm === undefined || host.current === null) return undefined
 				const node = host.current
 				const emulator = new xterm.Terminal({
-					minimumContrastRatio: 4.5,
-					cursorBlink: true,
+					minimumContrastRatio: latest.current.contrastRatio,
+					cursorStyle: latest.current.cursorStyle,
+					cursorBlink: latest.current.cursorBlink,
+					lineHeight: latest.current.lineHeight,
 					customGlyphs: true,
 					rescaleOverlappingGlyphs: true,
 					fontSize: latest.current.fontSize,
@@ -815,6 +1184,14 @@ window.__ModuleLoader__.load({
 					scrollback: live.current.state.environment?.scrollback ?? 0,
 				})
 				emulator.open(node)
+				if (typeof emulator.attachCustomKeyEventHandler === 'function') {
+					emulator.attachCustomKeyEventHandler((event) => {
+						if ((event.ctrlKey || event.metaKey) && event.shiftKey && String(event.key).toLowerCase() === 'f') {
+							return false
+						}
+						return true
+					})
+				}
 				terminal.current = emulator
 				lastRevision.current = 0
 
@@ -837,6 +1214,7 @@ window.__ModuleLoader__.load({
 
 				const input = emulator.onData((data) => model.write(data))
 				const cursor = observeTerminalCursor(emulator, node, () => latest.current.cursor)
+				const links = registerWebLinksProvider(emulator)
 
 				let resizeTimer
 				let pendingCols
@@ -863,18 +1241,7 @@ window.__ModuleLoader__.load({
 				const observer = new ResizeObserver(measure)
 				observer.observe(node)
 
-				if (getAppearance().nerdFont && globalThis.document?.fonts !== undefined) {
-					globalThis.document.fonts
-						.load(`16px "${NERD_FONT_FAMILY}"`)
-						.then(() => {
-							if (disposed) return
-							const family = emulator.options.fontFamily
-							emulator.options.fontFamily = `${family}, sans-serif`
-							emulator.options.fontFamily = family
-							emulator.refresh(0, Math.max(0, emulator.rows - 1))
-						})
-						.catch(() => {})
-				}
+				reloadNerdFontIntoTerminal(emulator, getAppearance().nerdFont, () => disposed)
 
 				return () => {
 					disposed = true
@@ -883,6 +1250,7 @@ window.__ModuleLoader__.load({
 						resizeTimer = undefined
 					}
 					observer.disconnect()
+					links?.dispose?.()
 					input.dispose()
 					cursor.dispose()
 					emulator.dispose()
@@ -895,10 +1263,22 @@ window.__ModuleLoader__.load({
 				const emulator = terminal.current
 				if (emulator === undefined || host.current === null) return
 				const fontChanged =
-					emulator.options.fontFamily !== fontFamily || emulator.options.fontSize !== fontSize
+					emulator.options.fontFamily !== fontFamily ||
+					emulator.options.fontSize !== fontSize ||
+					emulator.options.lineHeight !== currentAppearance.lineHeight
 				emulator.options.fontFamily = fontFamily
 				emulator.options.fontSize = fontSize
+				emulator.options.lineHeight = currentAppearance.lineHeight
+				emulator.options.minimumContrastRatio = contrastRatio
+				emulator.options.cursorStyle = currentAppearance.cursorStyle
+				emulator.options.cursorBlink = currentAppearance.cursorBlink
 				applyTheme.current()
+				const nerdFontTurnedOn = !prevNerdFont.current && currentAppearance.nerdFont
+				prevNerdFont.current = currentAppearance.nerdFont
+				let cancelled = false
+				if (nerdFontTurnedOn) {
+					reloadNerdFontIntoTerminal(emulator, true, () => cancelled || terminal.current !== emulator)
+				}
 				if (
 					fontChanged &&
 					live.current.visible &&
@@ -908,7 +1288,26 @@ window.__ModuleLoader__.load({
 				) {
 					fitScreen(emulator, live.current.state, model)
 				}
-			}, [fontFamily, fontSize, currentAppearance.scheme, currentAppearance.nerdFont, theme.revision, xterm, model])
+				return () => {
+					cancelled = true
+				}
+			}, [
+				fontFamily,
+				fontSize,
+				contrastRatio,
+				currentAppearance.scheme,
+				currentAppearance.lightScheme,
+				currentAppearance.darkScheme,
+				currentAppearance.nerdFont,
+				currentAppearance.highContrast,
+				currentAppearance.cursorStyle,
+				currentAppearance.cursorBlink,
+				currentAppearance.lineHeight,
+				theme.revision,
+				theme?.active?.colorScheme,
+				xterm,
+				model,
+			])
 
 			React.useLayoutEffect(() => {
 				const emulator = terminal.current
@@ -941,14 +1340,40 @@ window.__ModuleLoader__.load({
 			}, [label, xterm])
 
 			React.useEffect(() => {
-				if (visible && state.writable) terminal.current?.focus()
-			}, [visible, state.writable, xterm])
+				if (visible && state.writable && !searchOpen) terminal.current?.focus()
+			}, [visible, state.writable, searchOpen, xterm])
 
 			if (xtermState.status === 'error') {
 				return renderXtermLoadError({ t, error: xtermState.error, onRetry: xtermState.retry })
 			}
 
-			return h('div', { className: 'dta_screen', ref: host })
+			const onKeyDown = (event) => {
+				if ((event.ctrlKey || event.metaKey) && event.shiftKey && String(event.key).toLowerCase() === 'f') {
+					event.preventDefault?.()
+					event.stopPropagation?.()
+					setSearchOpen(true)
+					const matches = findBufferMatches(terminal.current, searchQuery)
+					setSearchState({ matches, index: matches.length > 0 ? matches.length - 1 : 0 })
+				}
+			}
+
+			return h(
+				'div',
+				{ className: 'dta_screenWrap', onKeyDown },
+				searchOpen
+					? h(TerminalSearchBar, {
+							query: searchQuery,
+							matchCount: searchState.matches.length,
+							activeIndex: searchState.index,
+							onQueryChange: updateSearchQuery,
+							onPrev: () => stepSearch(-1),
+							onNext: () => stepSearch(1),
+							onClose: closeSearch,
+							t,
+						})
+					: null,
+				h('div', { className: 'dta_screen', ref: host }),
+			)
 		}
 
 		function TerminalBody({ useTabInfo, useTerminal, useTheme, view, t }) {
@@ -1150,8 +1575,41 @@ window.__ModuleLoader__.load({
 			)
 		}
 
-		function TerminalAppearanceRow({ t }) {
+		function renderPreviewCursor(style, color) {
+			if (style === 'bar') {
+				return h('span', {
+					className: 'dta_termPreviewCursor',
+					style: { width: '2px', height: '13px', background: color },
+				})
+			}
+			if (style === 'underline') {
+				return h('span', {
+					className: 'dta_termPreviewCursor',
+					style: { width: '7px', height: '2px', background: color },
+				})
+			}
+			return h('span', {
+				className: 'dta_termPreviewCursor',
+				style: { width: '7px', height: '13px', background: color },
+			})
+		}
+
+		function TerminalAppearanceRow({ t, useTheme }) {
 			const current = useAppearance()
+			const subscribedHostColorScheme = useHostColorScheme()
+			const hostTheme = typeof useTheme === 'function' ? useTheme((value) => value) : undefined
+			const hostColorScheme = normalizeHostColorScheme(
+				typeof useTheme === 'function' ? hostTheme?.active?.colorScheme : subscribedHostColorScheme,
+			)
+			const effectiveScheme = resolveEffectiveScheme(current, hostColorScheme)
+			const previewBg = effectiveScheme?.bg ?? (hostColorScheme === 'light' ? '#fafafa' : '#151517')
+			const previewFg = effectiveScheme?.fg ?? (hostColorScheme === 'light' ? '#24292f' : '#e6e6e6')
+			const previewCursor = effectiveScheme?.cursor ?? previewFg
+			const previewGreen = effectiveScheme?.ansi?.[2] ?? '#3fb950'
+			const previewRed = effectiveScheme?.ansi?.[1] ?? '#f85149'
+			const previewBlue = effectiveScheme?.ansi?.[4] ?? '#58a6ff'
+			const previewMuted = effectiveScheme?.ansi?.[8] ?? '#8b949e'
+
 			const schemeOptions = [
 				{ id: 'auto', label: t('schemeAuto') },
 				...COLOR_SCHEMES.map((scheme) => ({
@@ -1159,6 +1617,25 @@ window.__ModuleLoader__.load({
 					label: schemeLabel(scheme.id, t),
 				})),
 			]
+			const pairOptions = [
+				{ id: 'auto', label: t('schemeFollowHost') },
+				...COLOR_SCHEMES.map((scheme) => ({
+					id: scheme.id,
+					label: schemeLabel(scheme.id, t),
+				})),
+			]
+			const cursorOptions = [
+				{ id: 'block', label: t('cursorBlock') },
+				{ id: 'bar', label: t('cursorBar') },
+				{ id: 'underline', label: t('cursorUnderline') },
+			]
+			const promptPrefix = current.nerdFont ? '\uF015 ~/dsh \uE0B0 main \uE725' : '~/dsh (main)'
+			const previewStyle = {
+				background: previewBg,
+				color: previewFg,
+				lineHeight: String(current.lineHeight),
+			}
+
 			return h(
 				'div',
 				{ className: 'dta_settingsRow' },
@@ -1170,12 +1647,48 @@ window.__ModuleLoader__.load({
 					h(
 						'div',
 						{
-							className: 'dta_preview',
+							className: 'dta_termPreview',
 							role: 'img',
 							'aria-label': t('previewLabel'),
 							title: t('previewLabel'),
+							style: previewStyle,
 						},
-						NERD_FONT_SAMPLE,
+						h(
+							'div',
+							{ className: 'dta_termPreviewBar' },
+							h('span', { className: 'dta_termPreviewDot', style: { background: '#ff5f56' } }),
+							h('span', { className: 'dta_termPreviewDot', style: { background: '#ffbd2e' } }),
+							h('span', { className: 'dta_termPreviewDot', style: { background: '#27c93f' } }),
+							current.nerdFont
+								? h('span', { style: { marginLeft: '6px', color: previewMuted, fontSize: '11px' } }, NERD_FONT_SAMPLE)
+								: null,
+						),
+						h(
+							'div',
+							{ className: 'dta_termPreviewBody' },
+							h(
+								'div',
+								{ className: 'dta_termPreviewLine' },
+								h('span', { style: { color: previewBlue } }, promptPrefix),
+								' git diff --stat',
+							),
+							h(
+								'div',
+								{ className: 'dta_termPreviewLine', style: { color: previewGreen } },
+								'+ const mode = "seatbelt"',
+							),
+							h(
+								'div',
+								{ className: 'dta_termPreviewLine', style: { color: previewRed } },
+								'- const mode = "straitjacket"',
+							),
+							h(
+								'div',
+								{ className: 'dta_termPreviewLine' },
+								h('span', { style: { color: previewMuted } }, '$ '),
+								renderPreviewCursor(current.cursorStyle, previewCursor),
+							),
+						),
 					),
 				),
 				h(
@@ -1195,6 +1708,66 @@ window.__ModuleLoader__.load({
 							schemeOptions.map((option) => h('option', { key: option.id, value: option.id }, option.label)),
 						),
 					),
+					current.scheme === 'auto'
+						? h(
+								'label',
+								{ className: 'dta_field' },
+								h('span', null, t('lightSchemeLabel')),
+								h(
+									'select',
+									{
+										className: 'dta_select',
+										value: current.lightScheme,
+										onChange: (event) => setAppearance({ lightScheme: event.currentTarget.value }),
+									},
+									pairOptions.map((option) => h('option', { key: option.id, value: option.id }, option.label)),
+								),
+							)
+						: null,
+					current.scheme === 'auto'
+						? h(
+								'label',
+								{ className: 'dta_field' },
+								h('span', null, t('darkSchemeLabel')),
+								h(
+									'select',
+									{
+										className: 'dta_select',
+										value: current.darkScheme,
+										onChange: (event) => setAppearance({ darkScheme: event.currentTarget.value }),
+									},
+									pairOptions.map((option) => h('option', { key: option.id, value: option.id }, option.label)),
+								),
+							)
+						: null,
+					h(
+						'label',
+						{ className: 'dta_field' },
+						h('span', null, t('cursorStyleLabel')),
+						h(
+							'select',
+							{
+								className: 'dta_select',
+								value: current.cursorStyle,
+								onChange: (event) => setAppearance({ cursorStyle: event.currentTarget.value }),
+							},
+							cursorOptions.map((option) => h('option', { key: option.id, value: option.id }, option.label)),
+						),
+					),
+					h(
+						'label',
+						{ className: 'dta_field' },
+						h('span', null, `${t('lineHeightLabel')} (${current.lineHeight.toFixed(1)})`),
+						h('input', {
+							type: 'range',
+							min: '1',
+							max: '1.6',
+							step: '0.1',
+							value: String(current.lineHeight),
+							'aria-label': t('lineHeightLabel'),
+							onChange: (event) => setAppearance({ lineHeight: Number(event.currentTarget.value) }),
+						}),
+					),
 					h(
 						'label',
 						{ className: 'dta_toggle' },
@@ -1203,6 +1776,26 @@ window.__ModuleLoader__.load({
 							checked: current.nerdFont,
 							label: t('nerdFont'),
 							onChange: (next) => setAppearance({ nerdFont: next }),
+						}),
+					),
+					h(
+						'label',
+						{ className: 'dta_toggle' },
+						h('span', null, t('highContrastLabel')),
+						h(DtaSwitch, {
+							checked: current.highContrast,
+							label: t('highContrastLabel'),
+							onChange: (next) => setAppearance({ highContrast: next }),
+						}),
+					),
+					h(
+						'label',
+						{ className: 'dta_toggle' },
+						h('span', null, t('cursorBlinkLabel')),
+						h(DtaSwitch, {
+							checked: current.cursorBlink,
+							label: t('cursorBlinkLabel'),
+							onChange: (next) => setAppearance({ cursorBlink: next }),
 						}),
 					),
 				),
@@ -1231,7 +1824,7 @@ window.__ModuleLoader__.load({
 				const onStorage = (event) => {
 					if (event?.key !== STORAGE_KEY && event?.key !== null) return
 					const next = readAppearance()
-					if (next.scheme === appearance.scheme && next.nerdFont === appearance.nerdFont) return
+					if (appearanceEquals(next, appearance)) return
 					appearance = Object.freeze(next)
 					for (const listener of [...appearanceListeners]) listener()
 				}
@@ -1241,6 +1834,17 @@ window.__ModuleLoader__.load({
 				}
 			}, 'terminal-appearance: cross-tab appearance sync')
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'terminal-appearance: copy')
+			ctx.effect(() => {
+				const syncHostTheme = () => {
+					setHostColorScheme(ctx.theme?.getTheme?.()?.active?.colorScheme)
+				}
+				syncHostTheme()
+				const dispose = typeof ctx.on === 'function' ? ctx.on('theme/change', syncHostTheme) : undefined
+				return () => {
+					if (typeof dispose === 'function') dispose()
+					setHostColorScheme('dark')
+				}
+			}, 'terminal-appearance: host theme sync')
 
 			const occurrence = (sessionId, key) =>
 				ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: key }).navigation.getSnapshot()
@@ -1348,6 +1952,12 @@ window.__ModuleLoader__.load({
 			terminalFontFamily,
 			blendHex,
 			normalizeAppearance,
+			resolveEffectiveScheme,
+			resolveContrastRatio,
+			extractUrlLinks,
+			registerWebLinksProvider,
+			findBufferMatches,
+			reloadNerdFontIntoTerminal,
 			buildTheme,
 			NERD_FONT_FAMILY,
 			NERD_FONT_URL,
@@ -1366,6 +1976,7 @@ window.__ModuleLoader__.load({
 			DtaSwitch,
 			DtaPlusIcon,
 			TerminalGuideArtwork,
+			TerminalSearchBar,
 			TerminalBody,
 			TerminalScreen,
 			TerminalTitle,

@@ -1,7 +1,7 @@
 {
   "name": "dsh-terminal-appearance",
-  "version": "0.1.6",
-  "description": "右侧终端 Nerd Font 图标与配色方案。",
+  "version": "0.2.0",
+  "description": "右侧终端 WOFF2 Nerd Font 图标、明暗双轨配色、可配置对比度/光标、搜索与链接点击。",
   "keywords": [
     "dsh",
     "deepseek-harness",
