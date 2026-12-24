@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitea-cli",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "注入官方 gitea-cli 的 gt Skill（含 references），并在包内附带 gt 2.1.0 二进制（Linux amd64），无需另行安装。",
   "keywords": [
     "dsh",

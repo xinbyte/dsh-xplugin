@@ -51,6 +51,7 @@ const HELP = `把 dist/ 里的插件 tarball 发布到 npm 官方源
   --otp <code>        账号仍保留 TOTP 验证器时的一次性口令（passkey 账号请先 npm login，或用勾选 Bypass 2FA 的 token）
   --plugin <name>     只发布指定插件（可重复，或逗号分隔）
   --dry-run           只做预检并打印计划，不执行 npm publish
+  --force             跳过非维护者提前中止检查
   --no-verify         发布后不校验注册表
   -h, --help          显示本帮助
 
@@ -77,6 +78,7 @@ function parseArgs(argv) {
     otp: undefined,
     plugins: [],
     dryRun: false,
+    force: false,
     verify: true,
     help: false,
   }
@@ -106,6 +108,9 @@ function parseArgs(argv) {
         break
       case '--dry-run':
         options.dryRun = true
+        break
+      case '--force':
+        options.force = true
         break
       case '--no-verify':
         options.verify = false
@@ -156,14 +161,15 @@ function loadDistPlugins() {
 }
 
 function npmEnv(options, token) {
+  const uid = process.getuid?.() ?? 'user'
   const env = {
     ...process.env,
     npm_config_update_notifier: 'false',
     npm_config_fund: 'false',
     npm_config_audit: 'false',
     npm_config_loglevel: 'error',
-    // HOME 里的 npm 缓存可能属主不对/不可写，统一用临时缓存，行为与 build 脚本一致。
-    npm_config_cache: process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE ?? join(tmpdir(), 'dsh-xplugin-npm-cache'),
+    // HOME 里的 npm 缓存可能属主不对/不可写，统一用按 UID 隔离的临时缓存，行为与 build 脚本一致。
+    npm_config_cache: process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE ?? join(tmpdir(), `dsh-xplugin-npm-cache-${uid}`),
   }
   if (token) {
     const url = new URL(options.registry)
@@ -204,6 +210,24 @@ async function fetchVersion(name, version, options) {
   if (response.status === 404) return undefined
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json()
+}
+
+async function fetchVersionWithRetry(name, version, options, attempts = 5) {
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const data = await fetchVersion(name, version, options)
+      if (data) return data
+      lastError = new Error('注册表暂未查到该版本')
+    } catch (error) {
+      lastError = error
+    }
+    if (attempt < attempts) {
+      const delayMs = 1000 * 2 ** (attempt - 1)
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, delayMs))
+    }
+  }
+  throw lastError ?? new Error('校验超时')
 }
 
 function publishTarball(plugin, options, token, extraArgs = []) {
@@ -257,8 +281,12 @@ async function main() {
   let plugins = loadDistPlugins()
   if (options.plugins.length > 0) {
     const all = plugins
-    plugins = all.filter((plugin) => options.plugins.includes(plugin.name))
-    if (plugins.length === 0) fail(`dist 里没有匹配的插件（可用：${all.map((p) => p.name).join(', ')}）`)
+    const missingNames = options.plugins.filter((name) => !all.some((plugin) => plugin.name === name))
+    if (missingNames.length > 0) {
+      fail(`dist 里没有找到以下插件：${missingNames.join(', ')}（可用：${all.map((p) => p.name).join(', ')}）`)
+    }
+    const wanted = new Set(options.plugins)
+    plugins = all.filter((plugin) => wanted.has(plugin.name))
   }
 
   log(c.bold(`\n发布到 npm 官方源：${options.registry}（tag=${options.tag}）`))
@@ -286,7 +314,9 @@ async function main() {
     }
     const maintainers = Array.isArray(packument.maintainers) ? packument.maintainers.map((item) => item.name) : []
     if (user && maintainers.length > 0 && !maintainers.includes(user)) {
-      note(`  ${c.yellow('注意')} ${plugin.name} 已存在，维护者：${maintainers.join(', ')}（当前账号 ${user} 不在其中，发布会 403）`)
+      const msg = `${plugin.name} 已存在，维护者：${maintainers.join(', ')}（当前账号 ${user} 不在其中，发布会 403）`
+      if (!options.force) fail(`${msg}。如确认需强行尝试，请显式传入 --force。`)
+      note(`  ${c.yellow('警告')} ${msg}`)
     } else {
       note(`  ${plugin.name} 已存在，将新增版本 ${plugin.version}`)
     }
@@ -331,30 +361,40 @@ async function main() {
     results.push({ plugin })
   }
 
+  let verifyFailures = 0
   if (options.verify && !options.dryRun) {
     log(c.bold('\n校验注册表'))
     for (const result of results) {
       if (result.skipped) continue
       let published
       try {
-        published = await fetchVersion(result.plugin.name, result.plugin.version, options)
+        published = await fetchVersionWithRetry(result.plugin.name, result.plugin.version, options, 5)
       } catch (error) {
-        log(`  ${c.yellow('校验失败')} ${result.plugin.name}@${result.plugin.version}：${error.message}`)
-        continue
-      }
-      if (!published) {
-        log(`  ${c.yellow('校验失败')} ${result.plugin.name}@${result.plugin.version}：注册表查不到该版本`)
+        log(`  ${c.red('校验失败')} ${result.plugin.name}@${result.plugin.version}：${error.message}`)
+        verifyFailures += 1
         continue
       }
       const hasBundle = Boolean(published.dsh?.bundle?.patch)
       const hasClient = Boolean(published.dsh?.client)
-      log(`  ${c.green('✓')} ${result.plugin.name}@${result.plugin.version}${hasBundle ? '（dsh 元数据在）' : c.yellow('（缺 dsh.bundle）')}${hasClient ? '，含 client' : ''}`)
+      if (!hasBundle) {
+        log(`  ${c.red('校验失败')} ${result.plugin.name}@${result.plugin.version}：缺少 dsh.bundle.patch 元数据`)
+        verifyFailures += 1
+        continue
+      }
+      log(`  ${c.green('✓')} ${result.plugin.name}@${result.plugin.version}（dsh 元数据在）${hasClient ? '，含 client' : ''}`)
       note(`       https://www.npmjs.com/package/${result.plugin.name}/v/${result.plugin.version}`)
     }
   }
 
-  log(`\n${c.green('✓')} 完成：${results.filter((item) => !item.skipped && !item.dryRun).length} 个发布，${results.filter((item) => item.skipped).length} 个跳过`)
+  if (options.dryRun) {
+    log(`\n${c.green('✓')} dry-run 完成：${results.filter((item) => item.dryRun).length} 个预检通过（未执行发布）`)
+  } else {
+    log(`\n${c.green('✓')} 完成：${results.filter((item) => !item.skipped && !item.dryRun).length} 个发布，${results.filter((item) => item.skipped).length} 个跳过`)
+  }
   log('')
+  if (verifyFailures > 0) {
+    fail(`发布后校验有 ${verifyFailures} 项未通过，请检查注册表状态`)
+  }
 }
 
 main().catch((error) => fail(error?.stack ?? String(error)))
