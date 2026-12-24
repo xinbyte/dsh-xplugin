@@ -13,14 +13,14 @@
 > [访问令牌](https://docs.npmjs.com/about-access-tokens)、
 > [Trusted publishing](https://docs.npmjs.com/trusted-publishers)）。
 
-## 0. 当前状态（待发布：新 PR 合入后发布）
+## 0. 当前状态（2026-12-24 已发布）
 
 | 包名 | 当前 latest | npm 官方源 |
 |---|---|---|
-| `dsh-content-guard` | 0.7.0 | 待发布（新 PR 合入后发布） |
-| `dsh-gitea-cli` | 0.2.0 | 待发布（新 PR 合入后发布） |
-| `dsh-ssh-key-guard` | 0.6.0 | 待发布（新 PR 合入后发布） |
-| `dsh-terminal-appearance` | 0.2.0 | 待发布（新 PR 合入后发布） |
+| `dsh-content-guard` | 0.7.0 | 已发布（随包附带 CHANGELOG） |
+| `dsh-gitea-cli` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
+| `dsh-ssh-key-guard` | 0.6.0 | 已发布（随包附带 CHANGELOG） |
+| `dsh-terminal-appearance` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
 
 四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
