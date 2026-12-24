@@ -555,3 +555,180 @@ test('附件瞬时读取错误不缓存为空结果，再次读取可正常命�
 	assert.equal(attempt, 2)
 	assert.equal(approval.calls.length, 1, '第一次瞬时失败不应被缓存为 []')
 })
+
+test('mode: redact 静默脱敏：不弹窗、不改原对象、重复出现全部替换、保留键名与 URI 结构', async () => {
+	const approval = makeApproval('rejected')
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact', scanToolCallArguments: true })
+	const token = ['sk-ant-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const origText = `first=${token} second=${token}\npassword: "S3cr3t-P@ssw0rd-2026"\npostgres://admin:Pg9!xK2#mQ7z@db.internal:5432/app`
+	const origMsg = {
+		id: 'm-redact',
+		role: 'tool',
+		content: [
+			{ type: 'text', text: origText },
+			{ type: 'tool-call', arguments: { header: `Authorization: Bearer ${token}` } },
+		],
+	}
+	const opts = { provider: 'fake', model: 'fake', messages: [origMsg] }
+	await collect(streamOf(ctx, opts))
+	assert.equal(approval.calls.length, 0, 'redact 模式不应弹窗')
+	assert.equal(origMsg.content[0].text, origText, '不得原地修改原始消息')
+	const outText = opts.messages[0].content[0].text
+	assert.equal(outText.includes(token), false, '重复出现的 token 必须全部被脱敏')
+	assert.equal(outText.includes('S3cr3t-P@ssw0rd-2026'), false)
+	assert.equal(outText.includes('Pg9!xK2#mQ7z'), false)
+	assert.ok(outText.includes('password: "[REDACTED:secret-assignment#'), '应保留键名结构')
+	assert.ok(outText.includes('postgres://admin:[REDACTED:uri-embedded-credentials#'), '应保留 URI 结构')
+	assert.ok(outText.includes('@db.internal:5432/app'))
+	assert.equal((outText.match(/\[REDACTED:api-token-formats:anthropic-key#[0-9a-f]{8}\]/g) ?? []).length, 2, '同一块两次命中应替换为相同确定性占位符')
+	assert.equal(opts.messages[0].content[1].arguments.header.includes(token), false)
+	assert.equal(origMsg.content[1].arguments.header.includes(token), true, '原 tool-call 对象不应被修改')
+})
+
+test('mode: redact 遇 ANSI/零宽混淆与不可脱敏附件分别正确处理', async () => {
+	const { redactText } = await import('../lib/scanner.js')
+	const plan = compilePlan({ mode: 'redact' })
+	const obfuscated = `tok=ghp_\u001b[31m${'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'}\u001b[0m end`
+	const r = redactText(obfuscated, plan)
+	assert.equal(r.count, 1)
+	assert.equal(r.text.includes('a1B2c3D4'), false)
+	assert.match(r.text, /\[REDACTED:api-token-formats:github-token#[0-9a-f]{8}\]/)
+
+	// 附件无法原地脱敏：mode: redact 必须降级到 ask，绝不静默放行
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('rejected')
+		},
+	}
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const ctx = makeCtx({ approval, attachments })
+	apply(ctx, { mode: 'redact' })
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('id_rsa')] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+	assert.equal(approval.calls.length, 1, '敏感附件在 redact 模式下必须降级询问')
+})
+
+test('ruleOverrides 混用 redact/ask/block/off，且辅助调用遇不可脱敏附件 fail-closed', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	apply(ctx, {
+		mode: 'ask',
+		ruleOverrides: {
+			'secret-assignment': 'redact',
+			'fixed-string': 'block',
+		},
+		blockedStrings: ['HARD_STOP_SECRET'],
+	})
+	const token = ['sk-proj-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const opts1 = {
+		provider: 'fake',
+		model: 'fake',
+		messages: [userMessage(`password: "S3cr3t-P@ssw0rd-2026" ${token}`)],
+	}
+	await collect(streamOf(ctx, opts1))
+	assert.equal(approval.calls.length, 1, 'api-token-formats 仍按 ask 弹窗')
+	assert.equal(opts1.messages[0].content[0].text.includes('S3cr3t-P@ssw0rd-2026'), false, 'secret-assignment 应在放行后同步脱敏')
+	assert.equal(opts1.messages[0].content[0].text.includes(token), true, '用户已批准的 token 不应被误脱敏')
+
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('HARD_STOP_SECRET')] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+
+	// 辅助调用遇不可脱敏附件时 fail-closed
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const ctxAux = makeCtx({ approval: makeApproval(), attachments })
+	apply(ctxAux, { skipAuxiliaryCalls: false, mode: 'ask' })
+	await assert.rejects(
+		collect(streamOf(ctxAux, { provider: 'fake', model: 'fake', purpose: 'compaction', messages: [fileMessage('id_rsa')] })),
+		(err) => err.code === 'CONTENT_GUARD_UNAVAILABLE',
+	)
+})
+
+test('短占位词边界化：高熵真实密码含 here/null/pwd 不再漏报，典型占位符仍放行', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan()
+	const scanText = (text) => scanMessages([{ id: 'm', role: 'user', content: [{ type: 'text', text }] }], plan)
+
+	assert.ok(scanText('password: "X9#here7Kp2!mQ8z"').some((f) => f.ruleId === 'secret-assignment'))
+	assert.ok(scanText('password: "Z4!null9Rw3@tY6v"').some((f) => f.ruleId === 'secret-assignment'))
+	assert.ok(scanText('password: "M8$pwd5Bn2&xC7kL"').some((f) => f.ruleId === 'secret-assignment'))
+
+	assert.equal(scanText('password: "insert-here-123"').length, 0)
+	assert.equal(scanText('password: "my_null_value_99"').length, 0)
+	assert.equal(scanText('password: "demo-secret-1234"').length, 0)
+})
+
+test('新增国内云 / IM Webhook / 基础设施检测器正反例', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan()
+	const scanText = (text) => scanMessages([{ id: 'm', role: 'user', content: [{ type: 'text', text }] }], plan)
+
+	const cases = [
+		['aliyun-access-key', 'LTAI' + '5tG8kP2mR9xW4nQ7cB1z'],
+		['tencent-secret-id', 'AKID' + '9aB8c7D6e5F4g3H2i1J0k9L8m7N6o5P4'],
+		['feishu-webhook', 'https://open.feishu.cn/open-apis/bot/v2/hook/123e4567-e89b-12d3-a456-426614174000'],
+		['dingtalk-webhook', 'https://oapi.dingtalk.com/robot/send?access_token=' + 'a1b2c3d4'.repeat(8)],
+		['wecom-webhook', 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=123e4567-e89b-12d3-a456-426614174000'],
+		['vault-token', 'hvs.' + 'CAESIJ1a2B3c4D5e6F7g8H9i0J1k2L3m'],
+		['tailscale-key', 'tskey-auth-' + 'k9X8mP2qR7vL4nW6tY3bZ1cD5eF'],
+		['npmrc-auth-token', '//registry.npmjs.org/:_authToken=' + 'nPm9K2xQ7vL4bR8tW1cZ6yH3jM5s'],
+		['kubeconfig-client-key', 'client-key-data: ' + 'LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVkt'.repeat(4) + 'a9B8c7D6e5F4=='],
+	]
+	for (const [detector, sample] of cases) {
+		const hits = scanText(sample)
+		assert.ok(hits.some((f) => f.detector === detector), `${detector} 应命中样本`)
+	}
+	assert.equal(scanText('LTAI' + '00000000000000000000').length, 0)
+	assert.equal(scanText('https://example.com/open-apis/bot/v2/hook/123e4567-e89b-12d3-a456-426614174000').length, 0)
+	assert.equal(scanText('tskey-auth-exampleplaceholdervalue').length, 0)
+})
+
+test('messageIndex 偏移时缓存复用并正确重绑位置', async () => {
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('rejected')
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { blockedStrings: ['CACHE_SHIFT_SECRET'] })
+	const sharedMsg = { role: 'user', content: [{ type: 'text', text: 'CACHE_SHIFT_SECRET' }] }
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [sharedMsg] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED' && err.message.includes('#0'),
+	)
+	const filler = userMessage('hello world', 'msg-filler')
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [filler, sharedMsg] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED' && err.message.includes('#1'),
+	)
+})
+
+test('mode: redact 可正常脱敏无 secretText 的 key-material-read 命令，不误报 unavailable', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact' })
+	const origMsg = userMessage(KEY_READ_COMMAND, 'm-cmd')
+	const opts = { provider: 'fake', model: 'fake', messages: [origMsg] }
+	await collect(streamOf(ctx, opts))
+	assert.equal(approval.calls.length, 0)
+	assert.equal(origMsg.content[0].text, KEY_READ_COMMAND)
+	assert.match(opts.messages[0].content[0].text, /\[REDACTED:key-material-read#[0-9a-f]{8}\]/)
+})

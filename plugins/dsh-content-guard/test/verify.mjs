@@ -475,14 +475,19 @@ test('默认跳过 compaction / session-title（turn 之外无法弹窗）', asy
 	assert.equal(approval.calls.length, 0)
 })
 
-test('skipAuxiliaryCalls: false + ask：辅助调用只告警放行，不因无法弹窗卡死', async () => {
+test('skipAuxiliaryCalls: false + ask：辅助调用自动脱敏后放行，不泄露原文且不因无法弹窗卡死', async () => {
 	const approval = makeApproval('rejected')
 	const ctx = makeCtx({ approval, agents: agentsFor() })
 	apply(ctx, { skipAuxiliaryCalls: false })
-	const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose: 'compaction' }))
+	const origMessage = userMessage(TOKEN)
+	const reqOptions = optionsOf([origMessage], { purpose: 'compaction' })
+	const { iterable, counter } = streamOf(ctx, reqOptions)
 	await collect(iterable)
 	assert.equal(counter.called, 1)
 	assert.equal(approval.calls.length, 0)
+	assert.equal(origMessage.content[0].text, TOKEN, '原始消息对象不应被原地修改')
+	assert.equal(reqOptions.messages[0].content[0].text.includes(TOKEN), false, '发往辅助调用的副本必须已脱敏')
+	assert.match(reqOptions.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-key#[0-9a-f]{8}\]/)
 })
 
 test('skipAuxiliaryCalls: false + block：辅助调用仍被拦截', async () => {

@@ -177,14 +177,10 @@ export const PUBLIC_FILE_NAME_EXCLUDES = [
 
 export const AUXILIARY_PURPOSES = ['compaction', 'session-title'];
 
-export const PLACEHOLDER_HINTS = [
+export const STRONG_PLACEHOLDER_HINTS = [
   'example',
   'sample',
   'dummy',
-  'fake',
-  'test',
-  'demo',
-  'xxx',
   'your-',
   'your_',
   'yourkey',
@@ -194,33 +190,42 @@ export const PLACEHOLDER_HINTS = [
   'changeme',
   'change-me',
   'change_me',
-  'todo',
-  'fixme',
   'notreal',
   'not-real',
   'not_real',
   'notareal',
   'synthetic',
   'fixture',
-  'mock',
-  'stub',
   'localhost',
   'password',
   'passwd',
   'passphrase',
-  'pwd',
-  'secret',
-  'token',
   'apikey',
   'api-key',
   'api_key',
   'credential',
+  'undefined',
+];
+
+export const BOUNDARY_PLACEHOLDER_HINTS = [
+  'fake',
+  'test',
+  'demo',
+  'xxx',
+  'todo',
+  'fixme',
+  'mock',
+  'stub',
+  'pwd',
+  'secret',
+  'token',
   'insert',
   'here',
-  'undefined',
   'null',
   'none',
 ];
+
+export const PLACEHOLDER_HINTS = [...STRONG_PLACEHOLDER_HINTS, ...BOUNDARY_PLACEHOLDER_HINTS];
 
 export const PEM_BODY_HINTS = ['synthetic', 'fixture', 'notareal', 'not-a-real', 'placeholder', 'example', 'dummy'];
 
@@ -602,6 +607,67 @@ export const TOKEN_DETECTORS = [
     flags: 'gi',
     valueGroup: 1,
     validate: 'token-random',
+  },
+  {
+    id: 'aliyun-access-key',
+    label: { zh: '阿里云 AccessKey ID', en: 'Alibaba Cloud AccessKey ID' },
+    pattern: String.raw`(?<![A-Za-z0-9])LTAI[A-Za-z0-9]{20}(?![A-Za-z0-9])`,
+    prefixPattern: '^LTAI',
+    validate: 'token-random',
+  },
+  {
+    id: 'tencent-secret-id',
+    label: { zh: '腾讯云 SecretId', en: 'Tencent Cloud SecretId' },
+    pattern: String.raw`(?<![A-Za-z0-9])AKID[A-Za-z0-9]{32}(?![A-Za-z0-9])`,
+    prefixPattern: '^AKID',
+    validate: 'token-random',
+  },
+  {
+    id: 'feishu-webhook',
+    label: { zh: '飞书机器人 Webhook', en: 'Feishu/Lark bot webhook' },
+    pattern: String.raw`https:\/\/open\.(?:feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[0-9a-f-]{36}`,
+    validate: 'none',
+  },
+  {
+    id: 'dingtalk-webhook',
+    label: { zh: '钉钉机器人 Webhook', en: 'DingTalk bot webhook' },
+    pattern: String.raw`https:\/\/oapi\.dingtalk\.com\/robot\/send\?access_token=[a-f0-9]{64}`,
+    validate: 'none',
+  },
+  {
+    id: 'wecom-webhook',
+    label: { zh: '企业微信机器人 Webhook', en: 'WeCom bot webhook' },
+    pattern: String.raw`https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[0-9a-f-]{36}`,
+    validate: 'none',
+  },
+  {
+    id: 'vault-token',
+    label: { zh: 'HashiCorp Vault 令牌', en: 'HashiCorp Vault token' },
+    pattern: String.raw`(?<![A-Za-z0-9._-])hv[sb]\.[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])`,
+    prefixPattern: '^hv[sb]\\.',
+    validate: 'token-random',
+  },
+  {
+    id: 'tailscale-key',
+    label: { zh: 'Tailscale 密钥', en: 'Tailscale key' },
+    pattern: String.raw`(?<![A-Za-z0-9_-])tskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`,
+    prefixPattern: '^tskey-(?:auth|api|client)-',
+    validate: 'token-random',
+  },
+  {
+    id: 'npmrc-auth-token',
+    label: { zh: 'npmrc 认证令牌', en: 'npmrc auth token' },
+    pattern: String.raw`:_authToken=([A-Za-z0-9._~+/=-]{20,256})(?![A-Za-z0-9._~+/=-])`,
+    valueGroup: 1,
+    validate: 'token-random',
+  },
+  {
+    id: 'kubeconfig-client-key',
+    label: { zh: 'kubeconfig 客户端私钥数据', en: 'kubeconfig client-key-data' },
+    pattern: String.raw`client-key-data[ \t]*:[ \t]*["']?([A-Za-z0-9+/]{120,}={0,2})["']?`,
+    flags: 'gi',
+    valueGroup: 1,
+    validate: 'long-base64-secret',
   },
 ];
 

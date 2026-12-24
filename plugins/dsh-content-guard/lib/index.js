@@ -9,7 +9,9 @@ import {
 	formatFindings,
 	isProbablyBinary,
 	normalizeSettings as normalizeSettingsBase,
+	redactMessages,
 	renderExcerpt,
+	resolveRuleAction,
 	scanFileText,
 	scanMessageAt,
 } from './scanner.js'
@@ -48,13 +50,13 @@ const CODES = Object.freeze({
 
 export const Config = z.object({
 	enabled: z.boolean().default(DEFAULT_SETTINGS.enabled),
-	mode: z.union(['ask', 'block']).default(DEFAULT_SETTINGS.mode),
+	mode: z.union(['ask', 'block', 'redact']).default(DEFAULT_SETTINGS.mode),
 	timeoutMs: z.natural().default(DEFAULT_SETTINGS.timeoutMs),
 	remember: z.union(['session', 'turn', 'never']).default(DEFAULT_SETTINGS.remember),
 
 	sensitivity: z.union(['strict', 'standard', 'relaxed']).default(DEFAULT_SETTINGS.sensitivity),
 
-	ruleOverrides: z.dict(z.union(['ask', 'off'])).default({}),
+	ruleOverrides: z.dict(z.union(['ask', 'redact', 'block', 'off'])).default({}),
 
 	showMatchedContent: z.union(['popup', 'both', 'none']).default(DEFAULT_SETTINGS.showMatchedContent),
 
@@ -108,6 +110,8 @@ export function apply(ctx, config = {}) {
 		fileFindings: new Map(),
 
 		messageFindings: new Map(),
+
+		messageRefCache: new WeakMap(),
 
 		LlmErrorCtor: undefined,
 	}
@@ -289,30 +293,104 @@ export async function inspectRequest(ctx, state, options) {
 
 	const seconds = Math.round(settings.timeoutMs / 1000)
 
-	if (settings.mode === 'block') {
-		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, unapproved, seconds, 'blocked'))
+	const isFileFinding = (finding) =>
+		finding?.where?.kind === 'file-name' || finding?.where?.kind === 'file-content'
+
+	const blocking = unapproved.filter((finding) => resolveRuleAction(settings, finding.ruleId) === 'block')
+	if (blocking.length > 0) {
+		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, blocking, seconds, 'blocked'))
+	}
+
+	const applyRedaction = (targetFindings, logPrefix) => {
+		const targetRuleIds = new Set(targetFindings.map((finding) => finding.ruleId))
+		const targetKeys = new Set(targetFindings.map((finding) => findingPermissionKey(finding)))
+		const result = redactMessages(messages, plan, {
+			shouldRedactRule: (ruleId) => targetRuleIds.has(ruleId),
+			shouldRedactFinding: (finding) => {
+				if (sessionGrants && sessionGrants.has(findingPermissionKey(finding))) return false
+				return targetKeys.has(findingPermissionKey(finding))
+			},
+		})
+		if (result.redactedCount > 0) {
+			options.messages = result.messages
+			logInfo(
+				ctx,
+				`content-guard: ${logPrefix} (${result.redactedCount} replacement(s); ${countSummary(targetFindings)})`,
+			)
+		}
+		return result
 	}
 
 	if (auxiliary) {
-		logWarn(
-			ctx,
-			`content-guard: ${options?.purpose} runs outside a turn, so approval cannot be requested; allowed (${countSummary(unapproved)})`,
-		)
+		const auxFileFindings = unapproved.filter(isFileFinding)
+		const auxTextFindings = unapproved.filter((finding) => !isFileFinding(finding))
+		if (auxFileFindings.length > 0) {
+			if (settings.failClosedOnError) {
+				throw await makeBlockError(
+					ctx,
+					state,
+					CODES.unavailable,
+					deniedMessage(settings, auxFileFindings, seconds, 'unavailable'),
+				)
+			}
+			logWarn(
+				ctx,
+				`content-guard: ${options?.purpose} has unredactable attachment finding(s); allowed because failClosedOnError=false (${countSummary(auxFileFindings)})`,
+			)
+		}
+		if (auxTextFindings.length > 0) {
+			const redacted = applyRedaction(auxTextFindings, `redacted for auxiliary call ${options?.purpose}`)
+			if (redacted.redactedCount === 0 && settings.failClosedOnError) {
+				throw await makeBlockError(
+					ctx,
+					state,
+					CODES.unavailable,
+					deniedMessage(settings, auxTextFindings, seconds, 'unavailable'),
+				)
+			}
+			logWarn(
+				ctx,
+				`content-guard: ${options?.purpose} runs outside a turn; redacted sensitive content instead of leaking (${countSummary(auxTextFindings)})`,
+			)
+		}
+		return
+	}
+
+	const redactOnly = unapproved.filter(
+		(finding) => resolveRuleAction(settings, finding.ruleId) === 'redact' && !isFileFinding(finding),
+	)
+	const needsApproval = unapproved.filter((finding) => {
+		const action = resolveRuleAction(settings, finding.ruleId)
+		return action === 'ask' || (action === 'redact' && isFileFinding(finding))
+	})
+
+	if (needsApproval.length === 0) {
+		if (redactOnly.length > 0) {
+			const redacted = applyRedaction(redactOnly, 'redacted outbound content')
+			if (redacted.redactedCount === 0) {
+				throw await makeBlockError(
+					ctx,
+					state,
+					CODES.unavailable,
+					deniedMessage(settings, redactOnly, seconds, 'unavailable'),
+				)
+			}
+		}
 		return
 	}
 
 	const approval = ctx.get('approval')
 	const agent = resolveAgent(ctx, options)
 	if (approval === undefined || agent === undefined) {
-		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, unapproved, seconds, 'unavailable'))
+		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, needsApproval, seconds, 'unavailable'))
 	}
 
 	const externalSignal = options?.signal
 	if (externalSignal?.aborted === true) {
-		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, unapproved, seconds, 'cancelled'))
+		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, needsApproval, seconds, 'cancelled'))
 	}
 
-	const inflightKey = `${sessionId}\u0000${fingerprintFindings(unapproved)}`
+	const inflightKey = `${sessionId}\u0000${fingerprintFindings(needsApproval)}`
 	const createInflightEntry = () => {
 		const controller = new AbortController()
 		const entry = {
@@ -328,7 +406,7 @@ export async function inspectRequest(ctx, state, options) {
 			}
 		}
 		const run = async () => {
-			const { reason, displayReason } = buildPrompt(settings, unapproved)
+			const { reason, displayReason } = buildPrompt(settings, needsApproval)
 			let timedOut = false
 			let timer
 			if (settings.timeoutMs > 0) {
@@ -373,7 +451,7 @@ export async function inspectRequest(ctx, state, options) {
 	entry.waiters.add(waiter)
 	const result = await awaitWaiter(entry, waiter, externalSignal)
 	if (result.waiterAborted) {
-		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, unapproved, seconds, 'cancelled'))
+		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, needsApproval, seconds, 'cancelled'))
 	}
 	const { outcome, timedOut, abortedExternally } = result
 
@@ -387,7 +465,7 @@ export async function inspectRequest(ctx, state, options) {
 				} else {
 					touch(state.permissions, sessionId)
 				}
-				for (const finding of unapproved) {
+				for (const finding of needsApproval) {
 					const key = findingPermissionKey(finding)
 					if (grants.has(key)) grants.delete(key)
 					grants.add(key)
@@ -399,14 +477,17 @@ export async function inspectRequest(ctx, state, options) {
 				}
 				trimMap(state.permissions, PERMISSION_CACHE_LIMIT)
 			}
-			logInfo(ctx, `content-guard: allowed once (${countSummary(unapproved)})`)
+			if (redactOnly.length > 0) {
+				applyRedaction(redactOnly, 'redacted outbound content alongside approved items')
+			}
+			logInfo(ctx, `content-guard: allowed once (${countSummary(needsApproval)})`)
 			return
 		case 'rejected':
 			throw await makeBlockError(
 				ctx,
 				state,
 				CODES.blocked,
-				deniedMessage(settings, unapproved, seconds, 'rejected'),
+				deniedMessage(settings, needsApproval, seconds, 'rejected'),
 			)
 		case 'cancelled':
 			throw await makeBlockError(
@@ -414,8 +495,8 @@ export async function inspectRequest(ctx, state, options) {
 				state,
 				timedOut ? CODES.timeout : abortedExternally ? CODES.cancelled : CODES.blocked,
 				timedOut
-					? deniedMessage(settings, unapproved, seconds, 'timeout')
-					: deniedMessage(settings, unapproved, seconds, abortedExternally ? 'cancelled' : 'rejected'),
+					? deniedMessage(settings, needsApproval, seconds, 'timeout')
+					: deniedMessage(settings, needsApproval, seconds, abortedExternally ? 'cancelled' : 'rejected'),
 			)
 		case 'unavailable':
 		default:
@@ -423,12 +504,12 @@ export async function inspectRequest(ctx, state, options) {
 				ctx,
 				state,
 				CODES.unavailable,
-				deniedMessage(settings, unapproved, seconds, 'unavailable'),
+				deniedMessage(settings, needsApproval, seconds, 'unavailable'),
 			)
 	}
 }
 
-function messageCacheKey(message, messageIndex) {
+function messageCacheKey(message) {
 	const role = typeof message?.role === 'string' ? message.role : ''
 	const id = typeof message?.id === 'string' && message.id !== '' ? message.id : ''
 	let serialized
@@ -439,17 +520,54 @@ function messageCacheKey(message, messageIndex) {
 	}
 	if (serialized === undefined) return null
 	const contentHash = createHash('sha256').update(serialized).digest('hex').slice(0, 32)
+	return `${role}\u0000${id}\u0000${contentHash}`
+}
 
-	return `${role}\u0000${id}\u0000${Number.isInteger(messageIndex) ? messageIndex : ''}\u0000${contentHash}`
+function rebindMessageFindings(findings, message, messageIndex) {
+	if (findings.length === 0) return findings
+	const hasExplicitId = typeof message?.id === 'string' && message.id.length > 0
+	const targetId = hasExplicitId ? message.id : `req:${messageIndex}`
+	return findings.map((finding) => {
+		const where = finding.where ?? {}
+		if (where.messageIndex === messageIndex && (hasExplicitId || where.messageId === targetId)) return finding
+		return {
+			...finding,
+			where: {
+				...where,
+				messageIndex,
+				...(hasExplicitId ? {} : { messageId: targetId }),
+			},
+		}
+	})
 }
 
 function scanMessageCached(state, message, messageIndex, scanOptions) {
-	const key = messageCacheKey(message, messageIndex)
+	const isObj = message !== null && typeof message === 'object'
+	if (isObj && state.messageRefCache) {
+		const refHit = state.messageRefCache.get(message)
+		if (
+			refHit !== undefined &&
+			refHit.role === message.role &&
+			refHit.id === message.id &&
+			refHit.content === message.content
+		) {
+			return rebindMessageFindings(refHit.findings, message, messageIndex)
+		}
+	}
+	const key = messageCacheKey(message)
 	if (key !== null) {
 		const cached = state.messageFindings.get(key)
 		if (cached !== undefined) {
 			touch(state.messageFindings, key)
-			return cached
+			if (isObj && state.messageRefCache) {
+				state.messageRefCache.set(message, {
+					role: message.role,
+					id: message.id,
+					content: message.content,
+					findings: cached,
+				})
+			}
+			return rebindMessageFindings(cached, message, messageIndex)
 		}
 	}
 	const scanned = scanMessageAt(message, state.plan, messageIndex, scanOptions)
@@ -457,6 +575,14 @@ function scanMessageCached(state, message, messageIndex, scanOptions) {
 	if (key !== null) {
 		state.messageFindings.set(key, findings)
 		trimMap(state.messageFindings, MESSAGE_FINDING_CACHE_LIMIT)
+	}
+	if (isObj && state.messageRefCache) {
+		state.messageRefCache.set(message, {
+			role: message.role,
+			id: message.id,
+			content: message.content,
+			findings,
+		})
 	}
 	return findings
 }
