@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	lstatSync,
 	mkdirSync,
 	readFileSync,
@@ -39,7 +40,7 @@ function isOwnedSocket(sockPath, uid = currentUid()) {
  * 发送 5 字节 SSH_AGENTC_REQUEST_IDENTITIES，只读取响应头 9 字节提取 nkeys，
  * 立即销毁连接，绝不读取/保存/打印任何公钥或指纹数据，也不创建子进程。
  */
-export function probeSshAgentSocket(sockPath, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, uid = currentUid() } = {}) {
+export function probeSshAgentSocket(sockPath, { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, uid = currentUid(), unref = false } = {}) {
 	if (typeof sockPath !== 'string' || sockPath.length === 0) {
 		return Promise.resolve({ ok: false, reason: 'empty-path' })
 	}
@@ -57,9 +58,11 @@ export function probeSshAgentSocket(sockPath, { timeoutMs = DEFAULT_PROBE_TIMEOU
 			resolve(result)
 		}
 		const socket = net.createConnection({ path: sockPath })
-		socket.unref?.()
 		const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), Math.max(50, timeoutMs))
-		timer.unref?.()
+		if (unref) {
+			socket.unref?.()
+			timer.unref?.()
+		}
 
 		socket.on('error', () => finish({ ok: false, reason: 'connect-error' }))
 		socket.on('connect', () => {
@@ -216,19 +219,44 @@ export function defaultAgentLinkPath({
 	return join(tmpDir, `dsh-ssh-agent-${ownerTag}`, 'agent.sock')
 }
 
+function ensurePrivateLinkDir(dir, uid = currentUid()) {
+	mkdirSync(dir, { recursive: true, mode: 0o700 })
+	let dirStat = lstatSync(dir)
+	if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+		throw new Error(`ssh-key-guard: agent link 目录非法（必须为真实目录）：${dir}`)
+	}
+	if (uid !== null && dirStat.uid !== uid) {
+		throw new Error(`ssh-key-guard: agent link 目录属主不匹配：${dir}`)
+	}
+	if ((dirStat.mode & 0o077) !== 0) {
+		chmodSync(dir, 0o700)
+		dirStat = lstatSync(dir)
+		if ((dirStat.mode & 0o077) !== 0) {
+			throw new Error(`ssh-key-guard: 无法将 agent link 目录收紧为 0700：${dir}`)
+		}
+	}
+}
+
 /**
  * 使用「临时软链 + rename」原子更新固定路径软链，确保 OpenSSH 并发连接永不遇到悬空窗口。
+ * 同时校验目录归属与 0700 权限，拒绝覆盖普通文件或其他用户的对象。
  */
-export function updateAgentSymlinkAtomic(targetPath, linkPath) {
+export function updateAgentSymlinkAtomic(targetPath, linkPath, { uid = currentUid() } = {}) {
 	const dir = dirname(linkPath)
-	mkdirSync(dir, { recursive: true, mode: 0o700 })
+	ensurePrivateLinkDir(dir, uid)
 	try {
 		const existing = lstatSync(linkPath)
-		if (existing.isSymbolicLink() && readlinkSync(linkPath) === targetPath) {
+		if (!existing.isSymbolicLink()) {
+			throw new Error(`ssh-key-guard: 拒绝覆盖非软链对象：${linkPath}`)
+		}
+		if (uid !== null && existing.uid !== uid) {
+			throw new Error(`ssh-key-guard: 拒绝覆盖异主软链：${linkPath}`)
+		}
+		if (readlinkSync(linkPath) === targetPath) {
 			return false
 		}
-	} catch {
-		// link does not exist yet
+	} catch (error) {
+		if (error?.code !== 'ENOENT') throw error
 	}
 	const tempPath = `${linkPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`
 	try {
@@ -245,20 +273,38 @@ export function updateAgentSymlinkAtomic(targetPath, linkPath) {
 	}
 }
 
+function removeOwnedSymlink(linkPath, expectedTarget, uid = currentUid()) {
+	if (!expectedTarget) return
+	try {
+		const existing = lstatSync(linkPath)
+		if (!existing.isSymbolicLink()) return
+		if (uid !== null && existing.uid !== uid) return
+		if (readlinkSync(linkPath) !== expectedTarget) return
+		unlinkSync(linkPath)
+	} catch {
+		// best-effort cleanup
+	}
+}
+
 export function createAgentLinkManager({
 	linkPath = defaultAgentLinkPath(),
 	ttlMs = DEFAULT_TTL_MS,
 	discover = (exclude) => discoverCandidateSockets({ excludePath: exclude }),
-	probe = probeSshAgentSocket,
+	probe = (sock) => probeSshAgentSocket(sock, { unref: true }),
 	updateLink = updateAgentSymlinkAtomic,
+	uid = currentUid(),
 } = {}) {
 	let disposed = false
 	let inflight = null
+	let lastGoodTarget = null
+	let ownedLinkTarget = null
 	let snapshot = {
 		linkPath,
 		target: null,
 		keyCount: 0,
+		candidateCount: 0,
 		status: 'unknown',
+		error: null,
 		updatedAt: 0,
 	}
 
@@ -266,45 +312,77 @@ export function createAgentLinkManager({
 		if (disposed) return snapshot
 		if (inflight !== null) return inflight
 		inflight = (async () => {
-			let candidates = []
+			let discovered = []
 			try {
-				candidates = discover(linkPath) ?? []
+				discovered = discover(linkPath) ?? []
 			} catch {
-				candidates = []
+				discovered = []
 			}
+			// 若已有上次成功使用的 socket 且不在首位，将其排在第二位（SSH_AUTH_SOCK 之后）减少多 agent 抖动。
+			const candidates = []
+			const seen = new Set()
+			const addCandidate = (value) => {
+				if (typeof value !== 'string' || value.length === 0 || value === linkPath || seen.has(value)) return
+				seen.add(value)
+				candidates.push(value)
+			}
+			if (discovered.length > 0 && process.env?.SSH_AUTH_SOCK && discovered[0] === process.env.SSH_AUTH_SOCK) {
+				addCandidate(discovered[0])
+			}
+			if (lastGoodTarget !== null && discovered.includes(lastGoodTarget)) {
+				addCandidate(lastGoodTarget)
+			}
+			for (const candidate of discovered) addCandidate(candidate)
+
 			let chosen = null
 			let idle = null
+			let responsiveCount = 0
 			for (const candidate of candidates) {
 				if (disposed) return snapshot
 				const result = await probe(candidate)
 				if (!result?.ok) continue
+				responsiveCount += 1
 				if (result.keyCount > 0) {
-					chosen = { path: candidate, keyCount: result.keyCount }
-					break
+					if (chosen === null) chosen = { path: candidate, keyCount: result.keyCount }
+				} else if (idle === null) {
+					idle = { path: candidate, keyCount: 0 }
 				}
-				if (idle === null) idle = { path: candidate, keyCount: 0 }
 			}
 			if (disposed) return snapshot
 			const next = chosen ?? idle
 			if (next !== null) {
 				try {
-					updateLink(next.path, linkPath)
-				} catch {
-					// keep state accurate even if filesystem link update fails
-				}
-				snapshot = {
-					linkPath,
-					target: next.path,
-					keyCount: next.keyCount,
-					status: chosen !== null ? 'ready' : 'idle',
-					updatedAt: Date.now(),
+					updateLink(next.path, linkPath, { uid })
+					ownedLinkTarget = next.path
+					lastGoodTarget = next.path
+					snapshot = {
+						linkPath,
+						target: next.path,
+						keyCount: next.keyCount,
+						candidateCount: responsiveCount,
+						status: chosen !== null ? 'ready' : 'idle',
+						error: null,
+						updatedAt: Date.now(),
+					}
+				} catch (error) {
+					snapshot = {
+						linkPath,
+						target: null,
+						keyCount: 0,
+						candidateCount: responsiveCount,
+						status: 'error',
+						error: error instanceof Error ? error.message : String(error),
+						updatedAt: Date.now(),
+					}
 				}
 			} else {
 				snapshot = {
 					linkPath,
 					target: null,
 					keyCount: 0,
+					candidateCount: 0,
 					status: 'missing',
+					error: null,
 					updatedAt: Date.now(),
 				}
 			}
@@ -318,7 +396,7 @@ export function createAgentLinkManager({
 	const getSnapshot = () => {
 		if (!disposed) {
 			const stale = snapshot.updatedAt === 0 || Date.now() - snapshot.updatedAt > ttlMs
-			const targetDead = snapshot.target !== null && !isOwnedSocket(snapshot.target)
+			const targetDead = snapshot.target !== null && !isOwnedSocket(snapshot.target, uid)
 			if ((stale || targetDead) && inflight === null) {
 				refresh().catch(() => {})
 			}
@@ -328,6 +406,8 @@ export function createAgentLinkManager({
 
 	const dispose = () => {
 		disposed = true
+		removeOwnedSymlink(linkPath, ownedLinkTarget, uid)
+		ownedLinkTarget = null
 	}
 
 	return { linkPath, getSnapshot, refresh, dispose }

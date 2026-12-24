@@ -6,16 +6,16 @@
 
 ### 新增
 
-- 新增 `lib/agent-probe.js`：纯 Node.js `node:net` 发送 5 字节 OpenSSH `SSH_AGENTC_REQUEST_IDENTITIES` 探活（零子进程、零指纹泄露、`<5ms`、跨 Linux/macOS、5 秒 TTL 缓存），并在 `$XDG_RUNTIME_DIR/dsh-ssh-agent.sock`（或 `0700` 私有 tmp 目录，绝不写入 `~/.ssh/`、绝不修改宿主 `process.env`）原子维护固定路径软链。
-- 升级 `ssh_config` 解析并导出 `inspectSshConfig()`：支持引号感知去注释、`Match host` 实体主机名提取、检测 `IdentityAgent` 及原生加固指令（`BatchMode` / `IdentitiesOnly` / `ForwardAgent` / `ClearAllForwardings` / `PermitLocalCommand`）。
-- 启用“2+3 融合”策略：若 `ssh_config` 已配置 `IdentityAgent` 则无前缀直连；否则提示词注入恒定固定软链路径以保护 LLM Prompt Cache。
-- 插件设置页新增可折叠的推荐 `ssh_config` 原生加固片段提示卡片。
+- 新增 `lib/agent-probe.js`：纯 Node.js `node:net` 发送 5 字节 OpenSSH `SSH_AGENTC_REQUEST_IDENTITIES` 探活（零子进程、零指纹泄露、`<5ms`、跨 Linux/macOS、5 秒 TTL 缓存、多 agent 粘滞偏好与 `dispose()` 归属安全清理），并在 `$XDG_RUNTIME_DIR/dsh-ssh-agent.sock`（或校验属主并收紧为 `0700` 的私有 tmp 目录，绝不写入 `~/.ssh/`、绝不修改宿主 `process.env`）原子维护固定路径软链；软链更新失败时如实标记 `error` 状态并降级提示词至 `ssh-agent-discovery`。
+- 升级 `ssh_config` 解析并导出 `inspectSshConfig()`：支持引号感知去注释、`Match host` 实体主机名提取、按 `Host`/`Match` 作用域一致判定 `IdentityAgent` 及原生加固指令（`BatchMode` / `IdentitiesOnly` / `ForwardAgent` / `ClearAllForwardings` / `PermitLocalCommand`）。
+- 启用“2+3 融合”策略：仅当 `ssh_config` 的 `IdentityAgent` 全局一致生效时无前缀直连；否则提示词注入恒定固定软链路径以保护 LLM Prompt Cache。
+- 插件设置页新增可折叠的推荐 `ssh_config` 原生加固片段提示卡片（注明 `IdentitiesOnly yes` 仅在配合 `IdentityFile` 时启用）。
 
 ### 优化
 
-- 大幅精简 `rules.md`（约减半体积），移除越界的全局 `curl`/`wget`/`nc` 禁令及 HTTP 例外补丁，回归 SSH 密钥与远程访问单一职责。
+- 精简 `rules.md`（约减半体积），并将 R4 明确收敛至 SSH/密钥通道（说明不限制用户明确授权且不携带密钥材料的常规 `curl`/`gt`/`npm` 等工具）。
 - `skills/ssh-agent-discovery.md` 精简为跨平台（Linux + macOS）应急排查兜底。
-- 新增 `test/agent-probe.test.mjs`（mock Unix socket 协议探活、原子软链、不污染 `process.env`、`inspectSshConfig`）。
+- 新增 `test/agent-probe.test.mjs`（mock Unix socket 协议探活、原子软链/目录加固/可逆清理、不污染 `process.env`、作用域化 `inspectSshConfig`）。
 
 ## [0.5.5] - 2026-12-24
 

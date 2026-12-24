@@ -2486,15 +2486,43 @@ const VALUE_ONLY_REDACT_RULES = new Set([
   'api-token-formats',
 ]);
 
-function makeRedactionToken(ruleId, detectorId, hashHex) {
+const PRIVATE_KEY_REDACT_RULES = new Set([
+  'private-key-pem',
+  'file-content-private-key',
+]);
+
+function createSlotAllocator() {
+  const slots = new Map();
+  let next = 1;
+  return {
+    allocate(tag, secretKey) {
+      const mapKey = `${tag}\u0000${secretKey}`;
+      let slot = slots.get(mapKey);
+      if (slot === undefined) {
+        slot = next;
+        next += 1;
+        slots.set(mapKey, slot);
+      }
+      return slot;
+    },
+  };
+}
+
+function makeRedactionToken(ruleId, detectorId, secretKey, slotAllocator) {
   const tag = detectorId ? `${ruleId}:${detectorId}` : ruleId;
-  return `[REDACTED:${tag}#${hashHex.slice(0, 8)}]`;
+  // 私钥类规则与 kubeconfig 客户端私钥绝不携带任何从明文派生的哈希或关联标识（符合 R1）。
+  if (PRIVATE_KEY_REDACT_RULES.has(ruleId) || detectorId === 'kubeconfig-client-key') {
+    return `[REDACTED:${tag}]`;
+  }
+  const slot = slotAllocator ? slotAllocator.allocate(tag, secretKey) : 1;
+  return `[REDACTED:${tag}#${slot}]`;
 }
 
 function collectRedactionSpans(text, plan, options = {}) {
   const settings = plan.settings ?? {};
   const shouldRedactRule = typeof options.shouldRedactRule === 'function' ? options.shouldRedactRule : () => true;
   const shouldRedactFinding = typeof options.shouldRedactFinding === 'function' ? options.shouldRedactFinding : () => true;
+  const slotAllocator = options._slotAllocator ?? createSlotAllocator();
   const role = options.role ?? 'user';
   const messageId = options.messageId ?? 'req:0';
   const messageIndex = Number.isInteger(options.messageIndex) ? options.messageIndex : undefined;
@@ -2517,19 +2545,20 @@ function collectRedactionSpans(text, plan, options = {}) {
       if (rawMatchText.length === 0) continue;
       if (isExempt(plan, rawMatchText)) continue;
 
-      const hasSecretText = typeof rawMatch.secretText === 'string' && rawMatch.secretText.length > 0
-      const tokenHash = createHash('sha256')
-        .update(hasSecretText ? rawMatch.secretText : rawMatchText)
+      const hasSecretText = typeof rawMatch.secretText === 'string' && rawMatch.secretText.length > 0;
+      const secretMaterial = hasSecretText ? rawMatch.secretText : rawMatchText;
+      const internalHash = createHash('sha256')
+        .update(secretMaterial)
         .digest('hex')
-        .slice(0, 16)
-      const detectorId = rawMatch.detector && typeof rawMatch.detector === 'object' ? rawMatch.detector.id : undefined
+        .slice(0, 16);
+      const detectorId = rawMatch.detector && typeof rawMatch.detector === 'object' ? rawMatch.detector.id : undefined;
 
       const syntheticFinding = {
         ruleId: rule.id,
         category: rule.category,
         confidence: rule.confidence ?? 'high',
         detector: detectorId,
-        ...(hasSecretText ? { valueHash: tokenHash } : {}),
+        ...(hasSecretText ? { valueHash: internalHash } : {}),
         where: { kind: 'text', role, messageId, blockIndex, ...(messageIndex !== undefined ? { messageIndex } : {}) },
       };
       if (!shouldRedactFinding(syntheticFinding)) continue;
@@ -2553,7 +2582,7 @@ function collectRedactionSpans(text, plan, options = {}) {
       spans.push({
         start,
         end,
-        replacement: makeRedactionToken(rule.id, detectorId, tokenHash),
+        replacement: makeRedactionToken(rule.id, detectorId, secretMaterial, slotAllocator),
       });
       findings.push(syntheticFinding);
     }
@@ -2566,16 +2595,22 @@ export function redactText(text, plan, options = {}) {
   if (typeof text !== 'string' || text.length === 0 || !plan) {
     return { text: typeof text === 'string' ? text : '', count: 0, findings: [] };
   }
-  const { subject, spans, findings, tail } = collectRedactionSpans(text, plan, options);
+  const effectiveOptions = options._slotAllocator
+    ? options
+    : { ...options, _slotAllocator: createSlotAllocator() };
+  const { subject, spans, findings, tail } = collectRedactionSpans(text, plan, effectiveOptions);
   if (spans.length === 0) return { text, count: 0, findings: [] };
 
   spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
   const merged = [];
-  let lastEnd = -1;
   for (const span of spans) {
-    if (span.start < lastEnd) continue;
-    merged.push(span);
-    lastEnd = span.end;
+    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+    if (prev && span.start < prev.end) {
+      // 区间并集合并：防止重叠命中时丢弃后一个 span 导致尾部敏感内容漏脱敏。
+      if (span.end > prev.end) prev.end = span.end;
+      continue;
+    }
+    merged.push({ ...span });
   }
 
   let out = '';
@@ -2614,8 +2649,27 @@ function redactJsonValue(value, plan, options) {
     let count = 0;
     const findings = [];
     const next = {};
+    const outerShouldRedactRule = typeof options.shouldRedactRule === 'function' ? options.shouldRedactRule : () => true;
     for (const [k, v] of Object.entries(value)) {
       const r = redactJsonValue(v, plan, options);
+      if (r.count === 0 && typeof v === 'string' && v.length > 0) {
+        // 对结构化 JSON 的键+值上下文执行 secret-assignment 检查，避免 { password: "<secret>" } 漏脱敏。
+        const keySerialized = JSON.stringify(k);
+        const keyPrefixEnd = keySerialized.length + 1;
+        const pairText = `${keySerialized}:${JSON.stringify(v)}`;
+        const pair = collectRedactionSpans(pairText, plan, {
+          ...options,
+          shouldRedactRule: (ruleId) => ruleId === 'secret-assignment' && outerShouldRedactRule(ruleId),
+        });
+        const valueSpans = pair.spans.filter((span) => span.end > keyPrefixEnd);
+        if (valueSpans.length > 0) {
+          changed = true;
+          count += 1;
+          findings.push(...pair.findings);
+          next[k] = valueSpans[0].replacement;
+          continue;
+        }
+      }
       if (r.count > 0) {
         changed = true;
         count += r.count;
@@ -2635,6 +2689,7 @@ export function redactMessages(messages, plan, options = {}) {
     return { messages: Array.isArray(messages) ? messages : [], redactedCount: 0, findings: [] };
   }
   const settings = plan.settings ?? DEFAULT_SETTINGS;
+  const _slotAllocator = createSlotAllocator();
   let anyChanged = false;
   let redactedCount = 0;
   const allFindings = [];
@@ -2642,7 +2697,7 @@ export function redactMessages(messages, plan, options = {}) {
   const out = messages.map((message, messageIndex) => {
     if (!isPlainObject(message) || !shouldScanRole(message.role, settings)) return message;
     const messageId = messageIdOf(message, messageIndex);
-    const baseOpts = { ...options, role: message.role, messageId, messageIndex };
+    const baseOpts = { ...options, _slotAllocator, role: message.role, messageId, messageIndex };
 
     if (typeof message.content === 'string') {
       const r = redactText(message.content, plan, { ...baseOpts, blockIndex: 0 });

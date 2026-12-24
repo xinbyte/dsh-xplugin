@@ -238,8 +238,10 @@ function fallbackRules(settings, live, inspection, agentSnapshot) {
 		live.forceConfigPath === ''
 			? ''
 			: inspection?.hasIdentityAgent
-				? `\n- 认证走 ssh-agent（\`ssh_config\` 已配置 \`IdentityAgent ${sanitizeInlineText(inspection.identityAgent)}\`，可直接远程访问；失败时再加载 \`ssh-agent-discovery\` skill 排查）。`
-				: `\n- 认证走 ssh-agent：优先使用插件维护的固定 socket 软链 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkHint}`)}（与远程命令放在同一次 bash 调用中）；失败时再加载 \`ssh-agent-discovery\` skill 排查。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
+				? `\n- 认证走 ssh-agent（\`ssh_config\` 已配置全局一致的 \`IdentityAgent ${sanitizeInlineText(inspection.identityAgent)}\`，可直接远程访问；失败时再加载 \`ssh-agent-discovery\` skill 排查）。`
+				: agentSnapshot?.status === 'error'
+					? `\n- 插件维护固定 ssh-agent 软链失败（${sanitizeInlineText(agentSnapshot.error || 'unknown error')}），请加载 \`ssh-agent-discovery\` skill 查找可用的 \`SSH_AUTH_SOCK\`。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
+					: `\n- 认证走 ssh-agent：优先使用插件维护的固定 socket 软链 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkHint}`)}（与远程命令放在同一次 bash 调用中）；失败时再加载 \`ssh-agent-discovery\` skill 排查。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
 	return `# 安全规则缺失（fail-safe）
 
 SSH 密钥安全规则文件当前不可读（${formatCodeSpan(settings.rulesPath)}）。在规则恢复前：
@@ -299,24 +301,36 @@ function forceConfigExample(command, forceConfigPath) {
 
 function sshAgentNote(forceConfigPath, inspection, agentSnapshot) {
 	if (forceConfigPath === '') return ''
-	const statusLine =
-		agentSnapshot?.status === 'idle'
-			? '\n- 当前检测到的 ssh-agent 暂无已加载身份，如认证失败请用户在其终端执行 `ssh-add`。'
-			: agentSnapshot?.status === 'missing'
-				? '\n- 当前未检测到活跃的 ssh-agent socket，如认证失败请用户在其终端执行 `eval $(ssh-agent) && ssh-add`。'
-				: ''
+	const statusLines = []
+	if (agentSnapshot?.status === 'idle') {
+		statusLines.push('- 当前检测到的 ssh-agent 暂无已加载身份，如认证失败请用户在其终端执行 `ssh-add`。')
+	} else if (agentSnapshot?.status === 'missing') {
+		statusLines.push('- 当前未检测到活跃的 ssh-agent socket，如认证失败请用户在其终端执行 `eval $(ssh-agent) && ssh-add`。')
+	}
+	if ((agentSnapshot?.candidateCount ?? 0) > 1) {
+		statusLines.push(`- 检测到 ${agentSnapshot.candidateCount} 个活跃 ssh-agent，若目标主机认证失败请加载 \`ssh-agent-discovery\` skill 排查对应 socket。`)
+	}
+	const statusSuffix = statusLines.length > 0 ? `\n${statusLines.join('\n')}` : ''
+
 	if (inspection?.hasIdentityAgent === true) {
 		return [
-			`远程认证由 \`ssh_config\` 的 \`IdentityAgent\`（${formatCodeSpan(inspection.identityAgent)}）直接托管：无需设置 \`SSH_AUTH_SOCK\`，直接执行 \`-F\` 命令即可。`,
+			`远程认证由 \`ssh_config\` 的 \`IdentityAgent\`（${formatCodeSpan(inspection.identityAgent)}）全局托管：无需设置 \`SSH_AUTH_SOCK\`，直接执行 \`-F\` 命令即可。`,
 			'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令；认证失败时再加载 `ssh-agent-discovery` skill 排查。',
-		].join('\n') + statusLine
+		].join('\n') + statusSuffix
+	}
+	if (agentSnapshot?.status === 'error') {
+		return [
+			`插件维护固定 ssh-agent 软链失败（${sanitizeInlineText(agentSnapshot.error || 'unknown error')}），请勿依赖 ${formatCodeSpan(agentSnapshot.linkPath || defaultAgentLinkPath())}。`,
+			'请先加载 `ssh-agent-discovery` skill 查找可用的 `SSH_AUTH_SOCK`，再将其与远程命令放在同一次 `bash` 调用中执行。',
+			'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令（仅允许 `ssh-add -l >/dev/null 2>&1` 探测退出码）。',
+		].join('\n') + statusSuffix
 	}
 	const linkPath = agentSnapshot?.linkPath || defaultAgentLinkPath()
 	return [
 		`远程认证使用插件自动维护的固定 ssh-agent 软链：${formatCodeSpan(linkPath)}（该路径在 ssh-agent 重启后保持不变；不修改宿主 \`process.env\`）。`,
 		`每次 \`bash\` 调用都是新 shell：在远程命令前直接加 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkPath}`)}（同一次调用内执行），不需要再手动扫描进程。`,
 		'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令（仅允许 `ssh-add -l >/dev/null 2>&1` 探测退出码）；仅当固定软链认证失败时再加载 `ssh-agent-discovery` skill 应急排查。',
-	].join('\n') + statusLine
+	].join('\n') + statusSuffix
 }
 
 function aliasTable(sshConfigPath, commands, precomputedAliases) {
@@ -481,7 +495,10 @@ function readParsedSshFile(filePath) {
 	}
 	const aliases = []
 	const includes = []
-	let identityAgent = null
+	let globalIdentityAgent = null
+	const scopedIdentityAgents = []
+	let scopeKind = 'global'
+	let scopeHosts = []
 	const hardening = {
 		batchMode: false,
 		identitiesOnly: false,
@@ -500,19 +517,30 @@ function readParsedSshFile(filePath) {
 			continue
 		}
 		if (key === 'host') {
-			for (const token of splitQuotedArgs(value)) {
-				if (token === '' || /[*?!]/.test(token)) continue
-				aliases.push(token)
-			}
+			const tokens = splitQuotedArgs(value).filter((token) => token !== '')
+			const literalHosts = tokens.filter((token) => !/[*?!]/.test(token))
+			for (const token of literalHosts) aliases.push(token)
+			scopeKind = tokens.some((token) => token === '*') ? 'wildcard' : 'host'
+			scopeHosts = literalHosts
 			continue
 		}
 		if (key === 'match') {
-			for (const host of extractMatchHosts(value)) aliases.push(host)
+			const hosts = extractMatchHosts(value)
+			for (const host of hosts) aliases.push(host)
+			const matchTokens = splitQuotedArgs(value).map((token) => token.toLowerCase())
+			scopeKind = matchTokens.length === 1 && matchTokens[0] === 'all' ? 'wildcard' : 'host'
+			scopeHosts = hosts
 			continue
 		}
 		if (key === 'identityagent') {
 			const first = splitQuotedArgs(value)[0] ?? ''
-			if (identityAgent === null && first !== '') identityAgent = first
+			if (first !== '') {
+				if (scopeKind === 'global' || scopeKind === 'wildcard') {
+					if (globalIdentityAgent === null) globalIdentityAgent = first
+				} else {
+					scopedIdentityAgents.push({ hosts: [...scopeHosts], value: first })
+				}
+			}
 			continue
 		}
 		const lowerVal = (splitQuotedArgs(value)[0] ?? value).toLowerCase()
@@ -522,7 +550,7 @@ function readParsedSshFile(filePath) {
 		else if (key === 'clearallforwardings' && lowerVal === 'yes') hardening.clearAllForwardings = true
 		else if (key === 'permitlocalcommand' && lowerVal === 'no') hardening.permitLocalCommandNo = true
 	}
-	const parsed = { signature, aliases, includes, identityAgent, hardening }
+	const parsed = { signature, aliases, includes, globalIdentityAgent, scopedIdentityAgents, hardening }
 	lruSet(sshAliasFileCache, filePath, parsed, FILE_CACHE_LIMIT)
 	return parsed
 }
@@ -561,7 +589,9 @@ export function inspectSshConfig(sshConfigPath) {
 	const aliases = new Set()
 	const visited = new Set()
 	let processedFiles = 0
-	let identityAgent = null
+	let globalIdentityAgent = null
+	const perAliasIdentityAgent = new Map()
+	let hasUnattributedScopedEntry = false
 	const hardening = { ...empty.hardening }
 
 	const visit = (filePath, depth) => {
@@ -578,8 +608,17 @@ export function inspectSshConfig(sshConfigPath) {
 		const parsed = readParsedSshFile(canonical)
 		if (parsed === null) return
 		for (const alias of parsed.aliases) aliases.add(alias)
-		if (identityAgent === null && typeof parsed.identityAgent === 'string' && parsed.identityAgent !== '') {
-			identityAgent = parsed.identityAgent
+		if (globalIdentityAgent === null && typeof parsed.globalIdentityAgent === 'string' && parsed.globalIdentityAgent !== '') {
+			globalIdentityAgent = parsed.globalIdentityAgent
+		}
+		for (const entry of parsed.scopedIdentityAgents ?? []) {
+			if (!Array.isArray(entry.hosts) || entry.hosts.length === 0) {
+				hasUnattributedScopedEntry = true
+				continue
+			}
+			for (const host of entry.hosts) {
+				if (!perAliasIdentityAgent.has(host)) perAliasIdentityAgent.set(host, entry.value)
+			}
 		}
 		if (parsed.hardening) {
 			hardening.batchMode ||= parsed.hardening.batchMode
@@ -599,11 +638,32 @@ export function inspectSshConfig(sshConfigPath) {
 	}
 
 	visit(sshConfigPath, 0)
-	const hasIdentityAgent = identityAgent !== null && identityAgent.toLowerCase() !== 'none'
+	const sortedAliases = [...aliases].sort(compareStrings).slice(0, MAX_ALIASES)
+
+	// 仅当全局 IdentityAgent 生效且无任何局部覆盖为 none/不同值，或所有已发现别名一致指向同一非 none socket 时，才视为全局托管。
+	let resolvedAgent = null
+	if (globalIdentityAgent !== null && globalIdentityAgent.toLowerCase() !== 'none') {
+		let consistent = !hasUnattributedScopedEntry
+		for (const [, value] of perAliasIdentityAgent) {
+			if (value.toLowerCase() === 'none' || value !== globalIdentityAgent) {
+				consistent = false
+				break
+			}
+		}
+		if (consistent) resolvedAgent = globalIdentityAgent
+	} else if (globalIdentityAgent === null && !hasUnattributedScopedEntry && sortedAliases.length > 0) {
+		const values = sortedAliases.map((alias) => perAliasIdentityAgent.get(alias) ?? null)
+		const first = values[0]
+		if (first !== null && first.toLowerCase() !== 'none' && values.every((v) => v === first)) {
+			resolvedAgent = first
+		}
+	}
+
+	const hasIdentityAgent = resolvedAgent !== null
 	return {
-		aliases: [...aliases].sort(compareStrings).slice(0, MAX_ALIASES),
+		aliases: sortedAliases,
 		hasIdentityAgent,
-		identityAgent: hasIdentityAgent ? identityAgent : null,
+		identityAgent: hasIdentityAgent ? resolvedAgent : null,
 		hardening,
 	}
 }

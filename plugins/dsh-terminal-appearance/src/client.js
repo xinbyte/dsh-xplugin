@@ -951,6 +951,40 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		function buildStringToCellMap(line) {
+			if (line === undefined || line === null || typeof line.getCell !== 'function') return null
+			const length = Number(line.length)
+			if (!Number.isFinite(length) || length <= 0) return null
+			const startMap = []
+			const endMap = []
+			for (let col = 0; col < length; col += 1) {
+				const cell = line.getCell(col)
+				if (cell === undefined || cell === null) continue
+				const width = typeof cell.getWidth === 'function' ? cell.getWidth() : 1
+				if (width === 0) continue
+				const chars = typeof cell.getChars === 'function' ? cell.getChars() : ''
+				const text = chars.length > 0 ? chars : ' '
+				const endCol = col + Math.max(1, width)
+				for (let k = 0; k < text.length; k += 1) {
+					startMap.push(col)
+					endMap.push(endCol)
+				}
+			}
+			return { startMap, endMap }
+		}
+
+		function mapStringSpanToCells(cellMap, startIndex, endExclusive) {
+			if (cellMap === null || cellMap.startMap.length === 0 || endExclusive <= startIndex) {
+				return { col: startIndex, endCol: endExclusive }
+			}
+			const clampedStart = Math.min(cellMap.startMap.length - 1, Math.max(0, startIndex))
+			const clampedLast = Math.min(cellMap.endMap.length - 1, Math.max(clampedStart, endExclusive - 1))
+			return {
+				col: cellMap.startMap[clampedStart],
+				endCol: cellMap.endMap[clampedLast],
+			}
+		}
+
 		function registerWebLinksProvider(emulator) {
 			if (typeof emulator?.registerLinkProvider !== 'function') return { dispose() {} }
 			return emulator.registerLinkProvider({
@@ -968,18 +1002,22 @@ window.__ModuleLoader__.load({
 							callback(undefined)
 							return
 						}
+						const cellMap = buildStringToCellMap(line)
 						callback(
-							matches.map((item) => ({
-								range: {
-									start: { x: item.start + 1, y: lineNumber },
-									end: { x: item.end, y: lineNumber },
-								},
-								text: item.url,
-								activate(event, uri) {
-									if (event && !event.ctrlKey && !event.metaKey) return
-									openExternalUrl(uri)
-								},
-							})),
+							matches.map((item) => {
+								const span = mapStringSpanToCells(cellMap, item.start, item.end)
+								return {
+									range: {
+										start: { x: span.col + 1, y: lineNumber },
+										end: { x: span.endCol, y: lineNumber },
+									},
+									text: item.url,
+									activate(event, uri) {
+										if (event && !event.ctrlKey && !event.metaKey) return
+										openExternalUrl(uri)
+									},
+								}
+							}),
 						)
 					} catch {
 						callback(undefined)
@@ -1000,13 +1038,18 @@ window.__ModuleLoader__.load({
 			for (let row = 0; row < length && matches.length < MAX_MATCHES; row += 1) {
 				const line = active.getLine(row)
 				if (line === undefined || line === null || typeof line.translateToString !== 'function') continue
-				const haystack = line.translateToString(true).toLowerCase()
+				const rawText = line.translateToString(true)
+				if (rawText.length === 0) continue
+				const haystack = rawText.toLowerCase()
+				let cellMap
 				let fromIndex = 0
 				while (matches.length < MAX_MATCHES) {
-					const col = haystack.indexOf(needle, fromIndex)
-					if (col === -1) break
-					matches.push({ row, col, length: query.length })
-					fromIndex = col + Math.max(1, needle.length)
+					const idx = haystack.indexOf(needle, fromIndex)
+					if (idx === -1) break
+					if (cellMap === undefined) cellMap = buildStringToCellMap(line)
+					const span = mapStringSpanToCells(cellMap, idx, idx + query.length)
+					matches.push({ row, col: span.col, length: Math.max(1, span.endCol - span.col) })
+					fromIndex = idx + Math.max(1, needle.length)
 				}
 			}
 			return matches
@@ -1105,12 +1148,20 @@ window.__ModuleLoader__.load({
 			const terminal = React.useRef(undefined)
 			const lastRevision = React.useRef(0)
 			const prevNerdFont = React.useRef(currentAppearance.nerdFont)
+			const searchTimer = React.useRef(undefined)
 			const live = React.useRef({ state, visible })
 			live.current = { state, visible }
 
 			const [searchOpen, setSearchOpen] = React.useState(false)
 			const [searchQuery, setSearchQuery] = React.useState('')
 			const [searchState, setSearchState] = React.useState({ matches: [], index: 0 })
+
+			React.useEffect(() => () => {
+				if (searchTimer.current !== undefined) {
+					clearTimeout(searchTimer.current)
+					searchTimer.current = undefined
+				}
+			}, [])
 
 			const scheme = resolveEffectiveScheme(currentAppearance, theme?.active?.colorScheme)
 			const contrastRatio = resolveContrastRatio(currentAppearance, scheme)
@@ -1147,16 +1198,44 @@ window.__ModuleLoader__.load({
 				emulator.scrollToLine?.(Math.max(0, match.row - Math.floor((emulator.rows ?? 1) / 3)))
 			}
 
-			const updateSearchQuery = (nextQuery) => {
-				setSearchQuery(nextQuery)
-				const matches = findBufferMatches(terminal.current, nextQuery)
+			const runSearchNow = (queryText) => {
+				const matches = findBufferMatches(terminal.current, queryText)
 				const index = matches.length > 0 ? matches.length - 1 : 0
 				setSearchState({ matches, index })
 				if (matches.length > 0) focusMatch(matches, index)
 				else terminal.current?.clearSelection?.()
+				return matches
+			}
+
+			const updateSearchQuery = (nextQuery) => {
+				setSearchQuery(nextQuery)
+				if (searchTimer.current !== undefined) {
+					clearTimeout(searchTimer.current)
+					searchTimer.current = undefined
+				}
+				if (nextQuery.length === 0) {
+					setSearchState({ matches: [], index: 0 })
+					terminal.current?.clearSelection?.()
+					return
+				}
+				searchTimer.current = setTimeout(() => {
+					searchTimer.current = undefined
+					runSearchNow(nextQuery)
+				}, 80)
+				searchTimer.current?.unref?.()
 			}
 
 			const stepSearch = (delta) => {
+				if (searchTimer.current !== undefined) {
+					clearTimeout(searchTimer.current)
+					searchTimer.current = undefined
+					const flushed = runSearchNow(searchQuery)
+					if (flushed.length === 0) return
+					const nextIndex = (flushed.length - 1 + delta + flushed.length) % flushed.length
+					setSearchState({ matches: flushed, index: nextIndex })
+					focusMatch(flushed, nextIndex)
+					return
+				}
 				const matches = searchState.matches
 				if (matches.length === 0) return
 				const nextIndex = (searchState.index + delta + matches.length) % matches.length
@@ -1165,6 +1244,10 @@ window.__ModuleLoader__.load({
 			}
 
 			const closeSearch = () => {
+				if (searchTimer.current !== undefined) {
+					clearTimeout(searchTimer.current)
+					searchTimer.current = undefined
+				}
 				setSearchOpen(false)
 				terminal.current?.focus?.()
 			}
@@ -1955,6 +2038,7 @@ window.__ModuleLoader__.load({
 			resolveEffectiveScheme,
 			resolveContrastRatio,
 			extractUrlLinks,
+			buildStringToCellMap,
 			registerWebLinksProvider,
 			findBufferMatches,
 			reloadNerdFontIntoTerminal,

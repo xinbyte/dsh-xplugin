@@ -463,20 +463,21 @@ test('skipAuxiliaryCalls: true 时跳过 compaction / session-title 调用', asy
 	assert.equal(approval.calls.length, 0)
 })
 
-test('默认跳过 compaction / session-title（turn 之外无法弹窗）', async () => {
+test('默认扫描 compaction / session-title 并优先弹窗询问用户', async () => {
 	const approval = makeApproval('rejected')
 	const ctx = makeCtx({ approval, agents: agentsFor() })
 	apply(ctx, {})
 	for (const purpose of ['compaction', 'session-title']) {
-		const { iterable, counter } = streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose }))
-		await collect(iterable)
-		assert.equal(counter.called, 1, `${purpose} 调用应放行`)
+		const error = await rejectionOf(
+			streamOf(ctx, optionsOf([userMessage(TOKEN)], { purpose })).iterable,
+		)
+		assert.equal(error.code, 'CONTENT_GUARD_BLOCKED', `${purpose} 默认应询问用户并在拒绝时拦截`)
 	}
-	assert.equal(approval.calls.length, 0)
+	assert.equal(approval.calls.length, 2)
 })
 
-test('skipAuxiliaryCalls: false + ask：辅助调用自动脱敏后放行，不泄露原文且不因无法弹窗卡死', async () => {
-	const approval = makeApproval('rejected')
+test('skipAuxiliaryCalls: false + ask：turn 之外无法弹窗时自动脱敏后放行，不泄露原文且不携带明文哈希', async () => {
+	const approval = makeApproval(() => Promise.reject(new Error('approval.request() outside an open turn')))
 	const ctx = makeCtx({ approval, agents: agentsFor() })
 	apply(ctx, { skipAuxiliaryCalls: false })
 	const origMessage = userMessage(TOKEN)
@@ -484,10 +485,10 @@ test('skipAuxiliaryCalls: false + ask：辅助调用自动脱敏后放行，不�
 	const { iterable, counter } = streamOf(ctx, reqOptions)
 	await collect(iterable)
 	assert.equal(counter.called, 1)
-	assert.equal(approval.calls.length, 0)
+	assert.equal(approval.calls.length, 1)
 	assert.equal(origMessage.content[0].text, TOKEN, '原始消息对象不应被原地修改')
 	assert.equal(reqOptions.messages[0].content[0].text.includes(TOKEN), false, '发往辅助调用的副本必须已脱敏')
-	assert.match(reqOptions.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-key#[0-9a-f]{8}\]/)
+	assert.match(reqOptions.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-key#1\]/)
 })
 
 test('skipAuxiliaryCalls: false + block：辅助调用仍被拦截', async () => {

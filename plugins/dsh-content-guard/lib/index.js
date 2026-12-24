@@ -321,7 +321,7 @@ export async function inspectRequest(ctx, state, options) {
 		return result
 	}
 
-	if (auxiliary) {
+	const handleAuxiliaryUnavailableFallback = async () => {
 		const auxFileFindings = unapproved.filter(isFileFinding)
 		const auxTextFindings = unapproved.filter((finding) => !isFileFinding(finding))
 		if (auxFileFindings.length > 0) {
@@ -353,16 +353,18 @@ export async function inspectRequest(ctx, state, options) {
 				`content-guard: ${options?.purpose} runs outside a turn; redacted sensitive content instead of leaking (${countSummary(auxTextFindings)})`,
 			)
 		}
-		return
 	}
 
+	// 标题/压缩等辅助调用优先询问用户（即使 mode='redact'），仅在审批服务不可用或 turn 之外时降级为自动脱敏兜底。
 	const redactOnly = unapproved.filter(
 		(finding) => resolveRuleAction(settings, finding.ruleId) === 'redact' && !isFileFinding(finding),
 	)
-	const needsApproval = unapproved.filter((finding) => {
-		const action = resolveRuleAction(settings, finding.ruleId)
-		return action === 'ask' || (action === 'redact' && isFileFinding(finding))
-	})
+	const needsApproval = auxiliary
+		? unapproved
+		: unapproved.filter((finding) => {
+				const action = resolveRuleAction(settings, finding.ruleId)
+				return action === 'ask' || (action === 'redact' && isFileFinding(finding))
+			})
 
 	if (needsApproval.length === 0) {
 		if (redactOnly.length > 0) {
@@ -382,6 +384,10 @@ export async function inspectRequest(ctx, state, options) {
 	const approval = ctx.get('approval')
 	const agent = resolveAgent(ctx, options)
 	if (approval === undefined || agent === undefined) {
+		if (auxiliary) {
+			await handleAuxiliaryUnavailableFallback()
+			return
+		}
 		throw await makeBlockError(ctx, state, CODES.unavailable, deniedMessage(settings, needsApproval, seconds, 'unavailable'))
 	}
 
@@ -478,7 +484,15 @@ export async function inspectRequest(ctx, state, options) {
 				trimMap(state.permissions, PERMISSION_CACHE_LIMIT)
 			}
 			if (redactOnly.length > 0) {
-				applyRedaction(redactOnly, 'redacted outbound content alongside approved items')
+				const redacted = applyRedaction(redactOnly, 'redacted outbound content alongside approved items')
+				if (redacted.redactedCount === 0) {
+					throw await makeBlockError(
+						ctx,
+						state,
+						CODES.unavailable,
+						deniedMessage(settings, redactOnly, seconds, 'unavailable'),
+					)
+				}
 			}
 			logInfo(ctx, `content-guard: allowed once (${countSummary(needsApproval)})`)
 			return
@@ -500,6 +514,10 @@ export async function inspectRequest(ctx, state, options) {
 			)
 		case 'unavailable':
 		default:
+			if (auxiliary) {
+				await handleAuxiliaryUnavailableFallback()
+				return
+			}
 			throw await makeBlockError(
 				ctx,
 				state,
@@ -542,8 +560,13 @@ function rebindMessageFindings(findings, message, messageIndex) {
 }
 
 function scanMessageCached(state, message, messageIndex, scanOptions) {
-	const isObj = message !== null && typeof message === 'object'
-	if (isObj && state.messageRefCache) {
+	// 仅对不可变的 string content 启用 WeakMap 引用缓存，防止数组/对象被原地修改时复用旧 findings 漏报。
+	const canRefCache =
+		message !== null &&
+		typeof message === 'object' &&
+		typeof message.content === 'string' &&
+		Boolean(state.messageRefCache)
+	if (canRefCache) {
 		const refHit = state.messageRefCache.get(message)
 		if (
 			refHit !== undefined &&
@@ -559,7 +582,7 @@ function scanMessageCached(state, message, messageIndex, scanOptions) {
 		const cached = state.messageFindings.get(key)
 		if (cached !== undefined) {
 			touch(state.messageFindings, key)
-			if (isObj && state.messageRefCache) {
+			if (canRefCache) {
 				state.messageRefCache.set(message, {
 					role: message.role,
 					id: message.id,
@@ -576,7 +599,7 @@ function scanMessageCached(state, message, messageIndex, scanOptions) {
 		state.messageFindings.set(key, findings)
 		trimMap(state.messageFindings, MESSAGE_FINDING_CACHE_LIMIT)
 	}
-	if (isObj && state.messageRefCache) {
+	if (canRefCache) {
 		state.messageRefCache.set(message, {
 			role: message.role,
 			id: message.id,

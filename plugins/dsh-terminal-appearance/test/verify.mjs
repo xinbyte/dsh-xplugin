@@ -1302,4 +1302,53 @@ await check('TerminalAppearanceRow renders live preview, conditional auto pairin
   assert.equal(findNodes(nordTree, (n) => n.type === 'select').length, 2, 'explicit scheme hides light/dark pairing selects')
 })
 
+await check('real xterm.Terminal works without allowProposedApi and aligns CJK/emoji cell columns accurately', async () => {
+  // 直接使用真实 vendored xterm v6（默认 allowProposedApi: false）验证：
+  // 1) buffer.active / registerLinkProvider / getCell 不抛错
+  // 2) 中文宽字符与 emoji 代理对在 search 与 link range 中映射到精确单元格列
+  const term = new xterm.Terminal({ cols: 80, rows: 24 })
+  assert.equal(term.options.allowProposedApi, false, '默认应为 allowProposedApi: false')
+  await new Promise((resolve) => {
+    term.write('中文 🚀 https://example.com/path error\r\n', resolve)
+  })
+  try {
+    const zhMatches = internals.findBufferMatches(term, '中文')
+    assert.equal(zhMatches.length, 1)
+    assert.equal(zhMatches[0].row, 0)
+    assert.equal(zhMatches[0].col, 0, '中文起始列应为 0')
+    assert.equal(zhMatches[0].length, 4, '两个中文宽字符应占 4 个单元格列')
+
+    const errMatches = internals.findBufferMatches(term, 'error')
+    assert.equal(errMatches.length, 1)
+    assert.equal(errMatches[0].row, 0)
+    assert.equal(errMatches[0].col, 32, 'error 起始列应包含中文宽字符与 emoji 映射后的偏移（32）')
+    assert.equal(errMatches[0].length, 5)
+
+    let linkProvider
+    const origRegister = term.registerLinkProvider.bind(term)
+    term.registerLinkProvider = (p) => {
+      linkProvider = p
+      return origRegister(p)
+    }
+    const disposable = internals.registerWebLinksProvider(term)
+    let links
+    linkProvider.provideLinks(1, (res) => { links = res })
+    assert.equal(links.length, 1)
+    assert.equal(links[0].text, 'https://example.com/path')
+    assert.equal(links[0].range.start.x, 8, '1-based 单元格起始列应为 8（col 7）')
+    assert.equal(links[0].range.end.x, 31, '1-based 单元格结束列应为 31')
+    disposable.dispose()
+
+    // 真实 terminal.buffer.active 下 cursor observation 不抛错
+    const cursorHandle = internals.observeTerminalCursor(
+      term,
+      { querySelector: () => null, style: { setProperty() {} } },
+      () => '#ffffff',
+    )
+    cursorHandle.dispose()
+  } finally {
+    term.dispose()
+  }
+})
+
 console.log(`\n${passed} checks passed\n`)

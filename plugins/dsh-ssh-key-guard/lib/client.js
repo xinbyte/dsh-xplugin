@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
 			command_sftp: 'sftp（文件传输）',
 			hardeningSummary: '推荐的 ssh_config 原生加固片段（点击展开）',
 			hardeningHint: '添加到专用 ssh_config 顶部，配合 -F 使用，可由 OpenSSH 原生关闭转发与交互卡死：',
-			hardeningNote: '若配置了 IdentityAgent 指向固定软链，Agent 将直接无前缀连接（无需 SSH_AUTH_SOCK）。',
+			hardeningNote: '若配置了 IdentityAgent 指向固定软链，Agent 将直接无前缀连接（无需 SSH_AUTH_SOCK）。仅在使用 IdentityFile 时开启 IdentitiesOnly yes；纯 agent-only 请保持注释以免拒绝 agent 身份。',
 		}
 
 		const en = {
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
 			command_sftp: 'sftp (file transfer)',
 			hardeningSummary: 'Recommended native ssh_config hardening snippet',
 			hardeningHint: 'Place at the top of your dedicated ssh_config (used with -F) to disable forwarding and interactive hangs natively in OpenSSH:',
-			hardeningNote: 'Setting IdentityAgent to the stable symlink lets the Agent connect with no SSH_AUTH_SOCK prefix.',
+			hardeningNote: 'Setting IdentityAgent to the stable symlink lets the Agent connect with no SSH_AUTH_SOCK prefix. Only enable IdentitiesOnly yes when paired with IdentityFile; leave it commented out for agent-only setups.',
 		}
 
 		function commandSet(text) {
@@ -515,7 +515,7 @@ window.__ModuleLoader__.load({
 								[
 									'Host *',
 									'  BatchMode yes',
-									'  IdentitiesOnly yes',
+									'  # IdentitiesOnly yes   # 仅在配合 IdentityFile 时启用；纯 ssh-agent 模式请勿开启',
 									'  ForwardAgent no',
 									'  ClearAllForwardings yes',
 									'  PermitLocalCommand no',
