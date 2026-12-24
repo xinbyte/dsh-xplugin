@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -127,7 +128,17 @@ async function runGt(args) {
 	const { stdout } = await execFileAsync(gtBinPath, args, {
 		encoding: 'utf8',
 		maxBuffer: 4 * 1024 * 1024,
-		env: { ...process.env, GITEA_CLI_NO_UPDATE_NOTIFIER: '1' },
+		env: {
+			...process.env,
+			GITEA_CLI_NO_UPDATE_NOTIFIER: '1',
+			GITEA_CLI_NO_EXTENSIONS: '1',
+			GITEA_CLI_CONFIG_DIR: join(tmpdir(), 'dsh-gt-build-empty-config'),
+			GITEA_CLI_COLOR: 'never',
+			NO_COLOR: '1',
+			LC_ALL: 'C',
+			LANG: 'C',
+			COLUMNS: '200',
+		},
 	})
 	return stdout
 }
