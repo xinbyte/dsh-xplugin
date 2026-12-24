@@ -184,6 +184,7 @@ test('compilePlan() 默认（standard）规则集合与 settings 默认值', () 
   assert.deepEqual(plan.fileRules.map((rule) => rule.id), [
     'file-content-private-key',
     'api-token-formats',
+    'uri-embedded-credentials',
     'file-content-secret',
   ]);
   assert.deepEqual(plan.fileNameRules.map((rule) => rule.id), ['sensitive-file-name', 'likely-key-file-name']);
@@ -235,7 +236,7 @@ test('灵敏度矩阵：strict 含 low，standard 含 high+medium，relaxed 仅 
     'uri-embedded-credentials',
     'key-material-copy',
   ]);
-  assert.equal(strict.fileRules.length, 3);
+  assert.equal(strict.fileRules.length, 4);
   assert.deepEqual(strict.fileNameRules.map((rule) => rule.id), ['sensitive-file-name', 'likely-key-file-name']);
 
   const standard = compilePlan({ sensitivity: 'standard' });
@@ -332,7 +333,7 @@ test('compilePlan 接受 partial / null / undefined 配置并回退默认值', (
   for (const config of [undefined, null, {}, { scanSystem: true }]) {
     const plan = compilePlan(config);
     assert.equal(plan.textRules.length, 5);
-    assert.equal(plan.fileRules.length, 3);
+    assert.equal(plan.fileRules.length, 4);
     assert.equal(plan.fileNameRules.length, 2);
   }
   const plan = compilePlan({ scanSystem: true, scanRoles: ['user', 'developer', 'bogus'], maxFileScanBytes: 10 });

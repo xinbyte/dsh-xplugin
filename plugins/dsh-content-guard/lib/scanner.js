@@ -57,7 +57,7 @@ const REGEX = {
   uriEmbeddedCredentials: new RegExp(PATTERN_SOURCE.uriEmbeddedCredentials, 'gi'),
 };
 
-const TEXT_SCAN_LIMIT = 2 * 1024 * 1024;
+export const TEXT_SCAN_LIMIT = 2 * 1024 * 1024;
 
 const MAX_USER_PATTERN_LENGTH = 512;
 
@@ -1516,6 +1516,7 @@ const TEXT_MATCHERS = {
 const FILE_MATCHERS = {
   'file-content-private-key': matchPrivateKeyPem,
   'api-token-formats': matchApiTokenFormats,
+  'uri-embedded-credentials': matchUriEmbeddedCredentials,
   'file-content-secret': matchSecretAssignment,
 };
 
@@ -1865,10 +1866,14 @@ function makeFindingFromView(rule, kind, role, messageId, messageIndex, blockInd
   );
 }
 
-function scanTextRules(findings, seen, plan, text, kind, role, messageId, messageIndex, blockIndex) {
+function scanTextRules(findings, seen, plan, text, kind, role, messageId, messageIndex, blockIndex, options) {
   if (typeof text !== 'string' || text.length === 0) return;
   const settings = plan.settings ?? {};
-  const subject = text.length > TEXT_SCAN_LIMIT ? text.slice(0, TEXT_SCAN_LIMIT) : text;
+  const truncated = text.length > TEXT_SCAN_LIMIT;
+  const subject = truncated ? text.slice(0, TEXT_SCAN_LIMIT) : text;
+  if (truncated) {
+    options?.onTruncated?.({ kind, limit: TEXT_SCAN_LIMIT, actual: text.length });
+  }
   const normalized = stripAnsiAndZeroWidth(subject);
   const scanTarget = normalized ? normalized.text : subject;
   for (const rule of plan.textRules ?? []) {
@@ -1939,7 +1944,6 @@ function argumentsToText(args) {
 }
 
 export function scanMessageAt(message, plan, messageIndex, options = {}) {
-  void options;
   const findings = [];
   if (!isPlainObject(message) || !plan) return findings;
   const settings = plan.settings ?? DEFAULT_SETTINGS;
@@ -1952,7 +1956,7 @@ export function scanMessageAt(message, plan, messageIndex, options = {}) {
   const seen = new Set();
 
   if (typeof content === 'string') {
-    scanTextRules(findings, seen, plan, content, 'text', role, messageId, index, 0);
+    scanTextRules(findings, seen, plan, content, 'text', role, messageId, index, 0, options);
     return findings;
   }
   if (!Array.isArray(content)) return findings;
@@ -1962,11 +1966,11 @@ export function scanMessageAt(message, plan, messageIndex, options = {}) {
     if (!isPlainObject(block)) continue;
     switch (block.type) {
       case 'text':
-        scanTextRules(findings, seen, plan, block.text, 'text', role, messageId, index, blockIndex);
+        scanTextRules(findings, seen, plan, block.text, 'text', role, messageId, index, blockIndex, options);
         break;
       case 'reasoning':
         if (settings.scanReasoning) {
-          scanTextRules(findings, seen, plan, block.text, 'text', role, messageId, index, blockIndex);
+          scanTextRules(findings, seen, plan, block.text, 'text', role, messageId, index, blockIndex, options);
         }
         break;
       case 'tool-call':
@@ -1981,6 +1985,7 @@ export function scanMessageAt(message, plan, messageIndex, options = {}) {
             messageId,
             index,
             blockIndex,
+            options,
           );
         }
         break;
@@ -2049,7 +2054,7 @@ export function collectFileRefs(messages, plan, options = {}) {
   return refs;
 }
 
-export function scanFileText(text, plan, refInfo = {}) {
+export function scanFileText(text, plan, refInfo = {}, options = {}) {
   const findings = [];
   if (typeof text !== 'string' || text.length === 0 || !plan) return findings;
   const settings = plan.settings ?? DEFAULT_SETTINGS;
@@ -2059,7 +2064,8 @@ export function scanFileText(text, plan, refInfo = {}) {
   const maxFileScanBytes = Number.isFinite(settings.maxFileScanBytes)
     ? settings.maxFileScanBytes
     : DEFAULT_SETTINGS.maxFileScanBytes;
-  const scanText = text.length > maxFileScanBytes ? text.slice(0, maxFileScanBytes) : text;
+  const truncated = text.length > maxFileScanBytes;
+  const scanText = truncated ? text.slice(0, maxFileScanBytes) : text;
   const info = {
     role: typeof refInfo?.role === 'string' && refInfo.role.length > 0 ? refInfo.role : 'user',
     messageId:
@@ -2075,6 +2081,9 @@ export function scanFileText(text, plan, refInfo = {}) {
           ? refInfo.fileName
           : undefined,
   };
+  if (truncated) {
+    options?.onTruncated?.({ kind: 'file-content', limit: maxFileScanBytes, actual: text.length, fileName: info.fileName });
+  }
 
   const seen = new Set();
   scanFileRules(findings, seen, plan, scanText, info);

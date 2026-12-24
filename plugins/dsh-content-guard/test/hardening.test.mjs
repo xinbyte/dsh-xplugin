@@ -306,7 +306,7 @@ test('UI 防伪造：formatFindings 与 mode:block/both 中和换行和 ⟦/⟧�
 	assert.equal(ctxNone.get('approval').calls[0].displayReason.zh.includes('SECRET_A'), false)
 })
 
-test('P0-1 按凭证指纹隔离授权、session/close 清理、agentless 不记忆', async () => {
+test('P0-1 按凭证指纹隔离授权、session/disposed 清理、agentless 不记忆', async () => {
 	const approval = makeApproval()
 	const ctx = makeCtx({ approval })
 	apply(ctx, { remember: 'session', blockedStrings: ['SECRET_ONE', 'SECRET_TWO'] })
@@ -318,10 +318,14 @@ test('P0-1 按凭证指纹隔离授权、session/close 清理、agentless 不记
 	// 同会话新增未批准的 SECRET_TWO：必须重新弹窗
 	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE SECRET_TWO', 'm3')] }))
 	assert.equal(approval.calls.length, 2)
-	// session/close 清理后需重新弹窗
-	for (const cb of ctx.listeners.get('session/event') ?? []) cb({ id: fakeAgent.id }, { type: 'session/close' })
+	// 真实 Cordis session/disposed 事件（对象形式）清理后需重新弹窗
+	for (const cb of ctx.listeners.get('session/disposed') ?? []) cb({ id: fakeAgent.id })
 	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE', 'm4')] }))
 	assert.equal(approval.calls.length, 3)
+	// 字符串 ID 形式的 session/disposed 也应正确清理
+	for (const cb of ctx.listeners.get('session/disposed') ?? []) cb(fakeAgent.id)
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SECRET_ONE', 'm5')] }))
+	assert.equal(approval.calls.length, 4)
 
 	// agentless 请求绝不写入 session 记忆
 	const agentlessApproval = makeApproval()
@@ -345,29 +349,132 @@ test('P0-1 按凭证指纹隔离授权、session/close 清理、agentless 不记
 	)
 })
 
-test('单飞并发合并：相同命中只弹一次窗，等待者独立响应外部取消', async () => {
-	let resolveReq
-	const approval = {
-		calls: [],
-		request(req) {
-			this.calls.push(req)
-			return new Promise((resolve) => {
-				resolveReq = resolve
-			})
+test('单飞并发合并：取消第二个或首个等待者都不误杀对方，全部取消才中止共享弹窗', async () => {
+	const makeControllable = () => {
+		let resolveReq
+		let lastSignal
+		const approval = {
+			calls: [],
+			request(req) {
+				this.calls.push(req)
+				lastSignal = req.signal
+				return new Promise((resolve) => {
+					resolveReq = resolve
+					req.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
+				})
+			},
+		}
+		return { approval, resolve: (v) => resolveReq(v), getSignal: () => lastSignal }
+	}
+
+	// 场景 1：取消第二个等待者 -> 发起者成功，共享弹窗未中止
+	{
+		const ctrl = makeControllable()
+		const ctx = makeCtx({ approval: ctrl.approval })
+		apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_A'] })
+		const c1 = new AbortController()
+		const c2 = new AbortController()
+		const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_A', 'm1')], signal: c1.signal }))
+		const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_A', 'm1')], signal: c2.signal }))
+		await new Promise((r) => setTimeout(r, 10))
+		assert.equal(ctrl.approval.calls.length, 1, '并发相同命中应合并为一次弹窗')
+		c2.abort(new Error('waiter2 cancel'))
+		await assert.rejects(p2, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+		assert.equal(ctrl.getSignal().aborted, false, '尚有等待者时共享弹窗不应被中止')
+		ctrl.resolve('allowed-once')
+		await p1
+	}
+
+	// 场景 2：取消第一个（发起者） -> 发起者取消，第二个仍成功且共享弹窗未中止
+	{
+		const ctrl = makeControllable()
+		const ctx = makeCtx({ approval: ctrl.approval })
+		apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_B'] })
+		const c1 = new AbortController()
+		const c2 = new AbortController()
+		const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_B', 'm1')], signal: c1.signal }))
+		const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_B', 'm1')], signal: c2.signal }))
+		await new Promise((r) => setTimeout(r, 10))
+		assert.equal(ctrl.approval.calls.length, 1)
+		c1.abort(new Error('initiator cancel'))
+		await assert.rejects(p1, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+		assert.equal(ctrl.getSignal().aborted, false, '取消发起者时未取消的等待者应继续保留共享弹窗')
+		ctrl.resolve('allowed-once')
+		await p2
+	}
+
+	// 场景 3：全部等待者都取消 -> 共享弹窗被中止
+	{
+		const ctrl = makeControllable()
+		const ctx = makeCtx({ approval: ctrl.approval })
+		apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_C'] })
+		const c1 = new AbortController()
+		const c2 = new AbortController()
+		const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_C', 'm1')], signal: c1.signal }))
+		const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_C', 'm1')], signal: c2.signal }))
+		await new Promise((r) => setTimeout(r, 10))
+		c1.abort(new Error('cancel 1'))
+		c2.abort(new Error('cancel 2'))
+		await assert.rejects(p1, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+		await assert.rejects(p2, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
+		assert.equal(ctrl.getSignal().aborted, true, '全部等待者取消后共享弹窗必须被中止')
+	}
+})
+
+test('P0-3: 附件内容扫描命中 uri-embedded-credentials 与 custom-pattern（scanFileText + apply 全链路）', async () => {
+	const { scanFileText } = await import('../lib/scanner.js')
+	const dbUri = ['postgres', '://appuser:s3cr3tP4ssW0rd@db.internal:5432/prod'].join('')
+	const customSecret = 'CUSTOM_TOKEN_987654'
+	const plan = compilePlan({ blockedPatterns: ['CUSTOM_TOKEN_[0-9]{6}'] })
+
+	const uriFindings = scanFileText(`DATABASE_URL=${dbUri}`, plan, { name: 'env.txt' })
+	assert.ok(uriFindings.some((f) => f.ruleId === 'uri-embedded-credentials'), 'scanFileText 应命中附件内 URI 凭证')
+	const customFindings = scanFileText(`val=${customSecret}`, plan, { name: 'cfg.txt' })
+	assert.ok(customFindings.some((f) => f.ruleId === 'custom-pattern'), 'scanFileText 应命中附件内 custom-pattern')
+
+	const attachments = {
+		async *readFileStream(ref) {
+			if (ref.name === 'env.txt') yield Buffer.from(`DATABASE_URL=${dbUri}`)
+			else yield Buffer.from(`val=${customSecret}`)
 		},
 	}
-	const ctx = makeCtx({ approval })
-	apply(ctx, { remember: 'session', blockedStrings: ['SINGLE_FLIGHT_SECRET'] })
-	const c1 = new AbortController()
-	const c2 = new AbortController()
-	const p1 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SECRET', 'm1')], signal: c1.signal }))
-	const p2 = collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('SINGLE_FLIGHT_SECRET', 'm1')], signal: c2.signal }))
-	await new Promise((r) => setTimeout(r, 10))
-	assert.equal(approval.calls.length, 1, '并发相同命中应合并为一次弹窗')
-	c2.abort(new Error('waiter2 cancel'))
-	await assert.rejects(p2, (err) => err.code === 'CONTENT_GUARD_CANCELLED')
-	resolveReq('allowed-once')
-	await p1
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval, attachments })
+	apply(ctx, { blockedPatterns: ['CUSTOM_TOKEN_[0-9]{6}'] })
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('env.txt', 'm-uri')] }))
+	assert.equal(approval.calls.length, 1, 'apply() 全链路应拦截附件内 URI 凭证')
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('cfg.txt', 'm-custom')] }))
+	assert.equal(approval.calls.length, 2, 'apply() 全链路应拦截附件内 custom-pattern')
+})
+
+test('截断告警：超过 maxFileScanBytes 的附件与超过 TEXT_SCAN_LIMIT 的文本会记录 warn 日志', async () => {
+	const warnings = []
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('x'.repeat(2048))
+		},
+	}
+	const ctx = makeCtx({ approval: makeApproval(), attachments })
+	ctx.logger.warn = (msg) => warnings.push(msg)
+	apply(ctx, { maxFileScanBytes: 1024 })
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('big.txt', 'm-big')] }))
+	assert.ok(warnings.some((w) => w.includes('maxFileScanBytes') && w.includes('big.txt')), '附件截断应记录告警日志')
+
+	const { scanFileText, TEXT_SCAN_LIMIT, scanMessageAt } = await import('../lib/scanner.js')
+	const truncEvents = []
+	scanFileText('a'.repeat(200), compilePlan({ maxFileScanBytes: 100 }), { name: 't.txt' }, { onTruncated: (e) => truncEvents.push(e) })
+	assert.equal(truncEvents.length, 1)
+	assert.equal(truncEvents[0].limit, 100)
+
+	const textTruncEvents = []
+	scanMessageAt(
+		{ id: 'm-long', role: 'user', content: [{ type: 'text', text: 'b'.repeat(TEXT_SCAN_LIMIT + 10) }] },
+		compilePlan({}),
+		0,
+		{ onTruncated: (e) => textTruncEvents.push(e) },
+	)
+	assert.equal(textTruncEvents.length, 1)
+	assert.equal(textTruncEvents[0].limit, TEXT_SCAN_LIMIT)
 })
 
 test('failClosedOnError: false 时外部取消仍抛 CONTENT_GUARD_CANCELLED 且绝不调用 next()', async () => {

@@ -105,6 +105,10 @@ assert.ok(skill.content.includes(renderSkill(preambleTemplate).trim()), 'skill �
 assert.ok(skill.content.includes(`export PATH=${shellQuote(dirname(GT_BINARY))}:$PATH`), '前言应把内置二进制目录加入 PATH')
 assert.ok(skill.content.includes(`gt ${loadGtVersion()}`), '前言应写明内置版本')
 assert.ok(skill.content.includes('GITEA_CLI_NO_UPDATE_NOTIFIER=1'), '前言应关闭更新检查')
+const firstBashBlock = /```bash\r?\n([\s\S]*?)```/.exec(preambleTemplate)?.[1] ?? ''
+assert.ok(firstBashBlock.includes('export PATH={{GT_BIN_DIR}}:$PATH'), '前言首个 bash 块应设置 PATH')
+assert.ok(firstBashBlock.includes('GITEA_CLI_NO_UPDATE_NOTIFIER=1'), '前言首个 bash 块应设置 GITEA_CLI_NO_UPDATE_NOTIFIER')
+assert.equal(firstBashBlock.includes('gt --version'), false, '前言首个 bash 块不应强制每次调用执行 gt --version')
 for (const needle of [
 	'## Rules for agents',
 	'Pass `--no-input` on every command',

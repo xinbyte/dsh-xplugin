@@ -18,18 +18,13 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install host test peer (@deepseek-ai/schemastery)
+        run: npm install --no-save --prefix /tmp/dsh-host-mock @deepseek-ai/schemastery
+
       - name: Run consistency and leak checks
         run: npm run check
 
-      - name: Build all plugins
-        run: npm run build
-
-      - name: Run plugin tests
-        run: |
-          node plugins/dsh-terminal-appearance/test/verify.mjs
-          node plugins/dsh-gitea-cli/test/verify.mjs
-          if [ -d node_modules/@deepseek-ai/schemastery ] || [ -n "${DSH_HOST_NODE_MODULES:-}" ]; then
-            npm test
-          else
-            echo "Note: @deepseek-ai/schemastery not installed in CI runner; skipping host-coupled plugin unit tests"
-          fi
+      - name: Run full build, tests, and packaging for all plugins
+        env:
+          DSH_HOST_NODE_MODULES: /tmp/dsh-host-mock/node_modules
+        run: npm test

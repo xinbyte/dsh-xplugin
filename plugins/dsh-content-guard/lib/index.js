@@ -114,14 +114,14 @@ export function apply(ctx, config = {}) {
 
 	ctx.on('llm/stream', (options, next) => guardStream(ctx, state, options, next))
 
+	ctx.on('session/disposed', (session) => {
+		const sessionId = typeof session === 'string' ? session : String(session?.id ?? '')
+		if (sessionId !== '') state.permissions.delete(sessionId)
+	})
+
 	ctx.on('session/event', (session, event) => {
-		const sessionId = String(session?.id ?? '')
-		if (event?.type === 'session/close' || event?.type === 'session/delete') {
-			state.permissions.delete(sessionId)
-			return
-		}
 		if (settings.remember !== 'turn' || event?.type !== 'turn/end') return
-		state.permissions.delete(sessionId)
+		state.permissions.delete(String(session?.id ?? ''))
 	})
 }
 
@@ -213,7 +213,15 @@ export async function inspectRequest(ctx, state, options) {
 	if (settings.skipAuxiliaryCalls && auxiliary) return
 
 	const messages = Array.isArray(options?.messages) ? options.messages : []
-	const scanOptions = { purpose: options?.purpose }
+	const scanOptions = {
+		purpose: options?.purpose,
+		onTruncated: (info) => {
+			logWarn(
+				ctx,
+				`content-guard: text block exceeded TEXT_SCAN_LIMIT (${info.limit}); tail (${info.actual - info.limit} chars) was not scanned`,
+			)
+		},
+	}
 	const findings = []
 	const contentChecked = new Set()
 
@@ -237,6 +245,12 @@ export async function inspectRequest(ctx, state, options) {
 					state.fileFindings.set(ref.attachmentId, cachedFindings)
 					trimMap(state.fileFindings, FILE_FINDING_CACHE_LIMIT)
 				} else {
+					if (result.truncated) {
+						logWarn(
+							ctx,
+							`content-guard: attachment "${ref.name}" exceeded maxFileScanBytes (${settings.maxFileScanBytes}); content beyond the limit was not scanned`,
+						)
+					}
 					const scanned = scanFileText(result.text, plan, ref)
 					cachedFindings = stripExcerptIfHidden(scanned, settings)
 					state.fileFindings.set(ref.attachmentId, cachedFindings)
@@ -299,56 +313,57 @@ export async function inspectRequest(ctx, state, options) {
 	}
 
 	const inflightKey = `${sessionId}\u0000${fingerprintFindings(unapproved)}`
-	const requestOutcome = async () => {
-		const { reason, displayReason } = buildPrompt(settings, unapproved)
-		let timedOut = false
-		let abortedExternally = Boolean(externalSignal?.aborted)
-		let controller
-		let timer
-		if (settings.timeoutMs > 0) {
-			controller = new AbortController()
-			timer = setTimeout(() => {
-				timedOut = true
-				controller.abort(new Error('content-guard approval timeout'))
-			}, settings.timeoutMs)
+	const createInflightEntry = () => {
+		const controller = new AbortController()
+		const entry = {
+			waiters: new Set(),
+			controller,
+			allWaitersAborted: false,
+			promise: undefined,
 		}
-
-		const signal = controller === undefined ? externalSignal : combineSignals(controller.signal, externalSignal)
-		const onExternalAbort = () => {
-			abortedExternally = true
-			controller?.abort(externalSignal?.reason)
+		const run = async () => {
+			const { reason, displayReason } = buildPrompt(settings, unapproved)
+			let timedOut = false
+			let timer
+			if (settings.timeoutMs > 0) {
+				timer = setTimeout(() => {
+					timedOut = true
+					controller.abort(new Error('content-guard approval timeout'))
+				}, settings.timeoutMs)
+			}
+			try {
+				const outcome = await approval.request({
+					agent,
+					toolName: APPROVAL_TOOL_NAME,
+					reason,
+					displayReason,
+					signal: controller.signal,
+				})
+				return { outcome, timedOut, abortedExternally: entry.allWaitersAborted, threw: false }
+			} catch (error) {
+				logWarn(ctx, `content-guard: approval request failed: ${errorMessage(error)}`)
+				return { outcome: 'unavailable', timedOut, abortedExternally: entry.allWaitersAborted, threw: true }
+			} finally {
+				clearTimeout(timer)
+			}
 		}
-		if (externalSignal !== undefined) externalSignal.addEventListener('abort', onExternalAbort, { once: true })
-
-		try {
-			const outcome = await approval.request({
-				agent,
-				toolName: APPROVAL_TOOL_NAME,
-				reason,
-				displayReason,
-				signal,
-			})
-			return { outcome, timedOut, abortedExternally, threw: false }
-		} catch (error) {
-			logWarn(ctx, `content-guard: approval request failed: ${errorMessage(error)}`)
-			return { outcome: 'unavailable', timedOut, abortedExternally, threw: true }
-		} finally {
-			clearTimeout(timer)
-			externalSignal?.removeEventListener?.('abort', onExternalAbort)
-		}
-	}
-
-	let promise = canRemember ? state.inflightApprovals.get(inflightKey) : undefined
-	if (promise === undefined) {
-		promise = requestOutcome().finally(() => {
-			if (canRemember && state.inflightApprovals.get(inflightKey) === promise) {
+		entry.promise = run().finally(() => {
+			if (canRemember && state.inflightApprovals.get(inflightKey) === entry) {
 				state.inflightApprovals.delete(inflightKey)
 			}
 		})
-		if (canRemember) state.inflightApprovals.set(inflightKey, promise)
+		return entry
 	}
 
-	const result = await awaitWithSignal(promise, externalSignal)
+	let entry = canRemember ? state.inflightApprovals.get(inflightKey) : undefined
+	if (entry === undefined) {
+		entry = createInflightEntry()
+		if (canRemember) state.inflightApprovals.set(inflightKey, entry)
+	}
+
+	const waiter = Symbol('approval-waiter')
+	entry.waiters.add(waiter)
+	const result = await awaitWaiter(entry, waiter, externalSignal)
 	if (result.waiterAborted) {
 		throw await makeBlockError(ctx, state, CODES.cancelled, deniedMessage(settings, unapproved, seconds, 'cancelled'))
 	}
@@ -473,11 +488,19 @@ function combineSignals(internal, external) {
 	return controller.signal
 }
 
-function awaitWithSignal(promise, externalSignal) {
+function awaitWaiter(entry, waiter, externalSignal) {
 	if (externalSignal === undefined || externalSignal === null) {
-		return promise.then((value) => ({ ...value, waiterAborted: false }))
+		return entry.promise.then((value) => {
+			entry.waiters.delete(waiter)
+			return { ...value, waiterAborted: false }
+		})
 	}
 	if (externalSignal.aborted === true) {
+		entry.waiters.delete(waiter)
+		if (entry.waiters.size === 0 && !entry.controller.signal.aborted) {
+			entry.allWaitersAborted = true
+			entry.controller.abort(externalSignal.reason)
+		}
 		return Promise.resolve({ waiterAborted: true })
 	}
 	return new Promise((resolve, reject) => {
@@ -485,19 +508,26 @@ function awaitWithSignal(promise, externalSignal) {
 		const onAbort = () => {
 			if (settled) return
 			settled = true
+			entry.waiters.delete(waiter)
+			if (entry.waiters.size === 0 && !entry.controller.signal.aborted) {
+				entry.allWaitersAborted = true
+				entry.controller.abort(externalSignal.reason)
+			}
 			resolve({ waiterAborted: true })
 		}
 		externalSignal.addEventListener('abort', onAbort, { once: true })
-		promise.then(
+		entry.promise.then(
 			(value) => {
 				if (settled) return
 				settled = true
+				entry.waiters.delete(waiter)
 				externalSignal.removeEventListener?.('abort', onAbort)
 				resolve({ ...value, waiterAborted: false })
 			},
 			(error) => {
 				if (settled) return
 				settled = true
+				entry.waiters.delete(waiter)
 				externalSignal.removeEventListener?.('abort', onAbort)
 				reject(error)
 			},
@@ -727,21 +757,26 @@ async function readAttachmentText(ctx, ref, maxBytes, signal) {
 	try {
 		const chunks = []
 		let total = 0
+		let truncated = Number.isFinite(ref?.bytes) && ref.bytes > limit
 		for await (const chunk of attachments.readFileStream(ref, combined)) {
 			if (combined?.aborted) throw combined.reason ?? new Error('attachment read aborted')
 			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
 			const remaining = limit - total
-			if (remaining <= 0) break
+			if (remaining <= 0) {
+				if (buffer.byteLength > 0) truncated = true
+				break
+			}
+			if (buffer.byteLength > remaining) truncated = true
 			const piece = buffer.byteLength > remaining ? buffer.subarray(0, remaining) : buffer
 			if (piece.byteLength > 0) {
 				chunks.push(piece)
 				total += piece.byteLength
 			}
-			if (total >= limit) break
+			if (total >= limit && truncated) break
 		}
 		const merged = Buffer.concat(chunks, total)
 		if (isProbablyBinary(merged)) return { status: 'binary' }
-		return { status: 'ok', text: merged.toString('utf8') }
+		return { status: 'ok', text: merged.toString('utf8'), truncated }
 	} catch (error) {
 		if (signal?.aborted === true) throw error
 		if (timeout?.aborted === true || error?.name === 'TimeoutError') {
