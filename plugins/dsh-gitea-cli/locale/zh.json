@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Gitea CLI",
-    "description": "向 Agent 注入官方 gitea-cli 的 gt Skill（含 references），并在包内附带 gt 2.1.0 二进制（Linux amd64）。启用后可用 gt 管理 Gitea 仓库、Issue、PR、Release、Actions、包和 API，无需另行安装。"
+    "description": "向 Agent 注入官方 gitea-cli 的 gt Skill（含 references），附带 gt 2.1.0（Linux amd64）与薄型策略/大输出落盘包装层 shim/gt，免自行安装。"
   }
 }

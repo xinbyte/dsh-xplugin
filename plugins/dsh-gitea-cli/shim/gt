@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+
+import { spawn } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const SHIM_DIR = dirname(fileURLToPath(import.meta.url))
+const DEFAULT_REAL_BIN = resolve(SHIM_DIR, '..', 'bin', 'gt')
+const REAL_BIN = process.env.DSH_GT_REAL_BIN || DEFAULT_REAL_BIN
+
+const GLOBAL_VALUE_FLAGS = new Set([
+	'-R',
+	'--repo',
+	'--host',
+	'--hostname',
+	'--config',
+	'-C',
+	'--token',
+	'--remote',
+	'--jq',
+	'--template',
+	'-L',
+	'--limit',
+	'--page',
+	'--json',
+])
+
+const OFFLOAD_COMMANDS = new Set([
+	'run logs',
+	'pr diff',
+	'api',
+	'issue view',
+	'pr view',
+])
+
+const DEFAULT_MAX_TEXT_BYTES = 32 * 1024
+const DEFAULT_MAX_JSON_BYTES = 256 * 1024
+const HEAD_LINES = 40
+const TAIL_LINES = 80
+
+function extractPolicyInfo(rawArgs) {
+	const positionals = []
+	const forwardedArgs = []
+	let rawFull = false
+	let hasJsonOrJq = false
+	let hasInteractiveFlag = false
+
+	for (let i = 0; i < rawArgs.length; i += 1) {
+		const arg = rawArgs[i]
+		if (arg === '--') {
+			forwardedArgs.push(...rawArgs.slice(i))
+			break
+		}
+		if (arg === '--raw-full') {
+			rawFull = true
+			continue
+		}
+		if (arg === '--editor' || arg === '--web' || arg === '-w') {
+			hasInteractiveFlag = true
+		}
+		if (arg === '--json' || arg.startsWith('--json=') || arg === '--jq' || arg.startsWith('--jq=')) {
+			hasJsonOrJq = true
+		}
+		forwardedArgs.push(arg)
+		if (arg.startsWith('-')) {
+			if (!arg.includes('=') && GLOBAL_VALUE_FLAGS.has(arg) && i + 1 < rawArgs.length) {
+				i += 1
+				forwardedArgs.push(rawArgs[i])
+			}
+			continue
+		}
+		positionals.push(arg)
+	}
+
+	const cmd1 = (positionals[0] ?? '').toLowerCase()
+	const cmd2 = (positionals[1] ?? '').toLowerCase()
+	const pair = cmd2 ? `${cmd1} ${cmd2}` : cmd1
+
+	return { cmd1, cmd2, pair, forwardedArgs, rawFull, hasJsonOrJq, hasInteractiveFlag }
+}
+
+function parseMaxBytes(envVal, fallback) {
+	if (envVal === undefined || envVal === '') return fallback
+	const parsed = Number.parseInt(envVal, 10)
+	if (!Number.isFinite(parsed) || parsed < 0) return fallback
+	return parsed
+}
+
+function spoolOutput(buffer) {
+	const dir = tmpdir()
+	try {
+		mkdirSync(dir, { recursive: true })
+	} catch {
+		// ignore if tmpdir already exists
+	}
+	const fileName = `dsh-gt-output-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.log`
+	const filePath = join(dir, fileName)
+	writeFileSync(filePath, buffer, { mode: 0o600 })
+	return filePath
+}
+
+function main() {
+	const info = extractPolicyInfo(process.argv.slice(2))
+
+	// 1) 硬禁明文凭据导出
+	if (info.cmd1 === 'auth' && info.cmd2 === 'token') {
+		process.stderr.write(
+			'dsh-gitea-cli shim: 已阻止 `gt auth token`（禁止向模型或 stdout 导出明文凭据）。如需检查登录状态请使用 `gt auth status --no-input --json host,user,credential_available,verified`。\n',
+		)
+		process.exit(4)
+	}
+
+	// 2) 阻止交互式编辑器 / 浏览器弹窗卡死
+	if (info.hasInteractiveFlag && process.env.DSH_GT_ALLOW_INTERACTIVE !== '1') {
+		process.stderr.write(
+			'dsh-gitea-cli shim: 已阻止 `--editor` / `--web` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
+		)
+		process.exit(2)
+	}
+
+	// 3) 仅拦截不可逆删除（读/评/建 PR/查 CI 全部无感直通）
+	if ((info.pair === 'repo delete' || info.pair === 'release delete') && process.env.DSH_GT_ALLOW_DELETE !== '1') {
+		process.stderr.write(
+			`dsh-gitea-cli shim: 已拦截不可逆删除操作 \`gt ${info.pair}\`。请在用户明确确认后设置 \`DSH_GT_ALLOW_DELETE=1\` 再执行。\n`,
+		)
+		process.exit(2)
+	}
+
+	const env = { ...process.env, GITEA_CLI_NO_UPDATE_NOTIFIER: '1' }
+	const shouldConsiderOffload =
+		!process.stdout.isTTY &&
+		!info.rawFull &&
+		(OFFLOAD_COMMANDS.has(info.pair) || OFFLOAD_COMMANDS.has(info.cmd1))
+
+	const maxBytes = info.hasJsonOrJq
+		? parseMaxBytes(process.env.DSH_GT_MAX_JSON_BYTES, DEFAULT_MAX_JSON_BYTES)
+		: parseMaxBytes(process.env.DSH_GT_MAX_OUTPUT_BYTES, DEFAULT_MAX_TEXT_BYTES)
+
+	if (!shouldConsiderOffload || maxBytes === 0) {
+		const child = spawn(REAL_BIN, info.forwardedArgs, { stdio: 'inherit', env })
+		child.on('error', (error) => {
+			process.stderr.write(`dsh-gitea-cli shim: 无法启动 ${REAL_BIN}: ${error.message}\n`)
+			process.exit(1)
+		})
+		child.on('exit', (code, signal) => {
+			if (signal) process.kill(process.pid, signal)
+			process.exit(code ?? 1)
+		})
+		return
+	}
+
+	const child = spawn(REAL_BIN, info.forwardedArgs, { stdio: ['inherit', 'pipe', 'inherit'], env })
+	const chunks = []
+	let totalBytes = 0
+	child.stdout.on('data', (chunk) => {
+		chunks.push(chunk)
+		totalBytes += chunk.byteLength
+	})
+	child.on('error', (error) => {
+		process.stderr.write(`dsh-gitea-cli shim: 无法启动 ${REAL_BIN}: ${error.message}\n`)
+		process.exit(1)
+	})
+	child.on('close', (code, signal) => {
+		const full = Buffer.concat(chunks, totalBytes)
+		if (totalBytes <= maxBytes) {
+			process.stdout.write(full, () => {
+				if (signal) process.kill(process.pid, signal)
+				process.exit(code ?? 0)
+			})
+			return
+		}
+		const savedPath = spoolOutput(full)
+		if (info.hasJsonOrJq) {
+			// 绝不从中间截断 JSON/jq 输出导致解析损坏
+			const notice = [
+				`[dsh-gitea-cli] JSON 输出共 ${totalBytes} 字节（超过上限 ${maxBytes} 字节），为避免截断破坏 JSON 结构，完整结果已保存至：`,
+				savedPath,
+				`请使用 jq / python / --raw-full 读取或缩小 --json 字段范围。`,
+				'',
+			].join('\n')
+			process.stdout.write(notice, () => {
+				if (signal) process.kill(process.pid, signal)
+				process.exit(code ?? 0)
+			})
+			return
+		}
+		const lines = full.toString('utf8').split(/\r?\n/)
+		const head = lines.slice(0, HEAD_LINES).join('\n')
+		const tail = lines.slice(-TAIL_LINES).join('\n')
+		const omitted = Math.max(0, lines.length - HEAD_LINES - TAIL_LINES)
+		const output = [
+			head,
+			'',
+			`... [dsh-gitea-cli] 已截断 ${omitted} 行（总计 ${lines.length} 行 / ${totalBytes} 字节），完整输出已保存至（0600）：${savedPath}（如需完整 stdout 可加 --raw-full） ...`,
+			'',
+			tail,
+			'',
+		].join('\n')
+		process.stdout.write(output, () => {
+			if (signal) process.kill(process.pid, signal)
+			process.exit(code ?? 0)
+		})
+	})
+}
+
+main()

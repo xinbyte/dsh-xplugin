@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Gitea CLI",
-    "description": "Injects the official gitea-cli gt skill (with references) and bundles the gt 2.1.0 binary (Linux amd64), so agents can manage Gitea repositories, issues, pull requests, releases, Actions, packages, and the API without installing gt separately."
+    "description": "Injects the official gitea-cli gt skill (with references), bundles gt 2.1.0 (Linux amd64), and wraps it with the thin policy/output-offloading shim/gt."
   }
 }
