@@ -43,7 +43,7 @@ for (const placeholder of PLACEHOLDERS) {
   }
 }
 
-const fontHash = createHash('sha256').update(readFileSync(join(root, 'assets/SymbolsNerdFontMono-Regular.ttf'))).digest('hex')
+const fontHash = createHash('sha256').update(readFileSync(join(root, 'assets/SymbolsNerdFontMono-Regular.woff2'))).digest('hex')
 source = source.replace('__COLOR_SCHEMES__', () => JSON.stringify(schemes))
 source = source.replace('__XTERM_CSS__', () => JSON.stringify(xtermCss))
 source = source.replace('__NERD_FONT_HASH__', () => fontHash)

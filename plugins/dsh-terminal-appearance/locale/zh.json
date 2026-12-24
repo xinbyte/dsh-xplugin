@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "终端外观",
-    "description": "为右侧 Sidebar 终端选择配色方案与 Nerd Font 图标。在「设置 → 通用 → 终端外观」中可选择 12 套配色或跟随 DSH 界面，并开关内置的 Nerd Font 符号字体；终端字体与字号仍由「字体」设置单独控制。停用插件后终端恢复 DSH 默认外观。"
+    "description": "为右侧 Sidebar 终端提供 WOFF2 Nerd Font 图标、明暗双轨配色、可配置对比度、光标样式/行高、Ctrl/Cmd+点击链接与终端搜索。停用插件后恢复 DSH 默认外观。"
   }
 }
