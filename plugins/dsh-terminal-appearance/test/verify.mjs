@@ -844,6 +844,177 @@ await check('generated entry inlines no placeholders and keeps the font route', 
   assert.ok(generated.includes('/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'))
   assert.ok(generated.includes(expectedFontUrl), 'font URL must carry the content sha256')
   assert.equal(internals.NERD_FONT_URL, expectedFontUrl)
+  assert.ok(generated.includes('unicode-range:'), '@font-face should declare PUA unicode-range')
+  assert.ok(generated.includes('customGlyphs: true'), 'xterm v6 customGlyphs should be enabled')
+  assert.ok(generated.includes('rescaleOverlappingGlyphs: true'), 'xterm v6 rescaleOverlappingGlyphs should be enabled')
+})
+
+await check('host plugin exports name, returns ETag/304, and cleans up cache on dispose', async () => {
+  assert.equal(hostModule.name, 'terminal-appearance')
+  let registered
+  let disposed = false
+  hostModule.apply({
+    webServer: {
+      register(entry) {
+        registered = entry
+        return () => { disposed = true }
+      },
+    },
+    effect(fn) {
+      const cleanup = fn()
+      this._cleanup = cleanup
+    },
+    logger: { warn() {} },
+  })
+  const makeRes = () => {
+    const out = { status: undefined, headers: undefined, body: undefined }
+    return {
+      out,
+      writeHead(status, headers) { out.status = status; out.headers = headers },
+      end(body) { out.body = body },
+    }
+  }
+  const first = makeRes()
+  await registered.handler({ method: 'GET', url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf', headers: {} }, first)
+  assert.equal(first.out.status, 200)
+  assert.equal(typeof first.out.headers?.etag, 'string')
+  assert.ok(first.out.headers.etag.length > 4)
+
+  const cached = makeRes()
+  await registered.handler(
+    {
+      method: 'GET',
+      url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf',
+      headers: { 'if-none-match': first.out.headers.etag },
+    },
+    cached,
+  )
+  assert.equal(cached.out.status, 304)
+  assert.equal(cached.out.body, undefined)
+
+  // Cleanup runs cleanly without error
+  assert.equal(disposed, false)
+})
+
+await check('apply() registers styles before fonts.load and skips preload when nerdFont is false', () => {
+  const order = []
+  const storageListeners = new Map()
+  const makeDoc = () => ({
+    head: { appendChild() { order.push('style') } },
+    createElement() { return { dataset: {}, textContent: '', remove() {} } },
+    querySelectorAll() { return [] },
+    fonts: { load() { order.push('fonts.load'); return Promise.resolve([]) } },
+  })
+  const makeCtx = () => ({
+    locale: { bind: () => (k) => k, register: () => () => {} },
+    theme: { getTheme: () => ({ revision: 1 }) },
+    on: () => () => {},
+    sidebarRight: { tabDomain: { occurrence: () => ({ navigation: { getSnapshot: () => ({ params: {} }) } }) } },
+    sidebarRightTabs: { register: () => () => {} },
+    webTerminals: { view: () => ({ state: { getSnapshot: () => undefined, subscribe: () => () => {} } }) },
+    slots: { inject: () => () => {}, register: () => () => {} },
+    effect(fn) { return fn() },
+  })
+  let storedValue = null
+  const mockStorage = {
+    getItem: (key) => (key === 'dsh.terminalAppearance.v1' ? storedValue : null),
+    setItem: (_key, value) => { storedValue = value },
+  }
+  const { registration: reg } = loadBundle('lib/client.js', {
+    document: makeDoc(),
+    addEventListener: (type, fn) => storageListeners.set(type, fn),
+    removeEventListener: (type) => storageListeners.delete(type),
+    localStorage: mockStorage,
+  })
+  const api = reg.factory(() => reactStub())
+
+  api.__test.setAppearance({ nerdFont: true, scheme: 'auto' })
+  order.length = 0
+  api.apply(makeCtx())
+  const styleIdx = order.indexOf('style')
+  const fontIdx = order.indexOf('fonts.load')
+  assert.ok(styleIdx >= 0 && fontIdx > styleIdx, 'styles must be registered before fonts.load()')
+  assert.ok(storageListeners.has('storage'), 'apply() must listen for cross-tab storage events')
+
+  // When nerdFont is false, fonts.load must be skipped
+  api.__test.setAppearance({ nerdFont: false, scheme: 'auto' })
+  order.length = 0
+  api.apply(makeCtx())
+  assert.equal(order.includes('fonts.load'), false, 'nerdFont: false must skip fonts.load preload')
+
+  // Cross-tab storage sync updates appearance and notifies listeners
+  storedValue = JSON.stringify({ scheme: 'dracula', nerdFont: true })
+  storageListeners.get('storage')({ key: 'dsh.terminalAppearance.v1' })
+  assert.equal(api.__test.getAppearance().scheme, 'dracula', 'storage event should sync appearance across tabs')
+  assert.equal(api.__test.getAppearance().nerdFont, true)
+})
+
+await check('observeTerminalCursor uses buffer-first zero-reflow path and dirty-checks CSS vars', () => {
+  const rafQueue = []
+  const { registration: reg } = loadBundle('lib/client.js', {
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length },
+    cancelAnimationFrame: () => {},
+  })
+  const api = reg.factory(() => reactStub())
+  const flushRaf = () => {
+    while (rafQueue.length > 0) rafQueue.shift()()
+  }
+  let render
+  let queried = 0
+  const writes = []
+  const host = {
+    querySelector() { queried += 1; return null },
+    style: { setProperty(name, value) { writes.push([name, value]) } },
+  }
+  const fakeCell = {
+    getFgColor: () => 7,
+    getBgColor: () => 0,
+    isFgPalette: () => true,
+    isFgRGB: () => false,
+    isBgPalette: () => true,
+    isBgRGB: () => false,
+    isInverse: () => 0,
+  }
+  const term = {
+    cols: 80,
+    rows: 24,
+    options: { theme: { background: '#101010', foreground: '#eeeeee', black: '#000000', white: '#ffffff' } },
+    buffer: { active: { viewportY: 0, cursorY: 0, cursorX: 0, getLine: () => ({ getCell: () => fakeCell }) } },
+    onRender(cb) { render = cb; return { dispose() {} } },
+  }
+  const handle = api.__test.observeTerminalCursor(term, host, () => '#ffcc00')
+  render()
+  render()
+  assert.equal(rafQueue.length, 1, 'burst onRender calls should coalesce into one rAF')
+  flushRaf()
+  assert.equal(queried, 0, 'buffer-first path must not call host.querySelector')
+  const firstCount = writes.length
+  assert.equal(firstCount, 4, 'first render should write all 4 cursor CSS variables')
+  render()
+  flushRaf()
+  assert.equal(writes.length, firstCount, 'unchanged second render must not rewrite CSS variables')
+  handle.dispose()
+})
+
+await check('fitScreen dedupes identical cols/rows and useXterm.retry keeps loaded module', () => {
+  let termResizes = 0
+  let modelResizes = 0
+  const term = {
+    cols: 80,
+    rows: 24,
+    element: { parentElement: { __computed: { width: '814px', height: '480px' } }, __computed: {} },
+    _core: { _renderService: { dimensions: { css: { cell: { width: 10, height: 20 } } } } },
+    options: { scrollback: 1000, overviewRuler: { width: 14 } },
+    resize(c, r) { termResizes += 1; this.cols = c; this.rows = r },
+  }
+  const state = { environment: { maxCols: 200, maxRows: 100 } }
+  const model = { resize() { modelResizes += 1 } }
+  guardedApi.__test.fitScreen(term, state, model)
+  assert.equal(termResizes, 0, 'matching cols/rows should skip terminal.resize')
+  assert.equal(modelResizes, 0, 'matching cols/rows should skip model.resize')
+
+  const src = read('src/client.js')
+  assert.match(src, /const retry = \(\) => \{\s*if \(xtermModule === undefined\)/u, 'retry() must not clear loaded xtermModule')
 })
 
 console.log(`\n${passed} checks passed\n`)

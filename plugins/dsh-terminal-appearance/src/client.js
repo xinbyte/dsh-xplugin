@@ -34,8 +34,10 @@ window.__ModuleLoader__.load({
 		const COLOR_SCHEMES = __COLOR_SCHEMES__
 		const SCHEME_BY_ID = new Map(COLOR_SCHEMES.map((scheme) => [scheme.id, scheme]))
 
+		const NERD_FONT_UNICODE_RANGE = 'U+E000-E00A, U+E0A0-E0C8, U+E0CA, U+E0CC-E0D7, U+E200-E2A9, U+E300-E3E3, U+E5FA-E6B7, U+E700-E8EF, U+EA60-EC1E, U+ED00-EFCE, U+F000-F2FF, U+F300-F381, U+F400-F533, U+F0001-F1AF0'
+
 		const TERMINAL_CSS = `
-@font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("truetype");font-weight:normal;font-style:normal;font-display:swap}
+@font-face{font-family:"${NERD_FONT_FAMILY}";src:url("${NERD_FONT_URL}") format("truetype");font-weight:normal;font-style:normal;font-display:swap;unicode-range:${NERD_FONT_UNICODE_RANGE}}
 .dta_root{box-sizing:border-box;height:100%;min-height:0;color:var(--dsw-alias-label-primary);flex-direction:column;flex:1;padding-top:8px;font-size:13px;display:flex}
 .dta_screen{min-width:0;min-height:0;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);flex:1;padding:8px;overflow:hidden}
 .dta_screen .xterm{height:100%}
@@ -384,18 +386,31 @@ window.__ModuleLoader__.load({
 			return loaded
 		}
 
+		const XTERM_LOAD_TIMEOUT_MS = 15000
+
 		function loadXterm() {
-			xtermPromise ??= require
-				.async('./client.xterm.js')
-				.then((loaded) => {
-					const valid = validateXterm(loaded)
-					xtermModule = valid
-					return valid
+			if (xtermPromise === undefined) {
+				let timer
+				const rawLoad = Promise.resolve().then(() => require.async('./client.xterm.js'))
+				const timeoutPromise = new Promise((_resolve, reject) => {
+					timer = setTimeout(() => {
+						reject(new Error(`xterm chunk load timed out after ${XTERM_LOAD_TIMEOUT_MS}ms`))
+					}, XTERM_LOAD_TIMEOUT_MS)
+					timer?.unref?.()
 				})
-				.catch((error) => {
-					xtermPromise = undefined
-					throw error
-				})
+				xtermPromise = Promise.race([rawLoad, timeoutPromise])
+					.then((loaded) => {
+						clearTimeout(timer)
+						const valid = validateXterm(loaded)
+						xtermModule = valid
+						return valid
+					})
+					.catch((error) => {
+						clearTimeout(timer)
+						xtermPromise = undefined
+						throw error
+					})
+			}
 			return xtermPromise
 		}
 
@@ -432,7 +447,9 @@ window.__ModuleLoader__.load({
 				}
 			}, [attempt])
 			const retry = () => {
-				resetXterm()
+				if (xtermModule === undefined) {
+					xtermPromise = undefined
+				}
 				setAttempt((value) => value + 1)
 			}
 			return { ...state, retry }
@@ -468,7 +485,7 @@ window.__ModuleLoader__.load({
 			}
 		}
 
-		function fitScreen(terminal, state, model) {
+		function fitScreen(terminal, state, model, options = {}) {
 			const dimensions = proposeDimensions(terminal)
 			const environment = state?.environment
 			if (dimensions === undefined || environment === undefined) return
@@ -476,14 +493,112 @@ window.__ModuleLoader__.load({
 			const rows = Math.min(dimensions.rows, environment.maxRows)
 			if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 2 || rows < 1) return
 			if (typeof terminal?.resize !== 'function') return
+			if (terminal.cols === cols && terminal.rows === rows) return
 			terminal.resize(cols, rows)
-			if (typeof model?.resize === 'function') model.resize(cols, rows)
+			if (typeof options.onResize === 'function') {
+				options.onResize(cols, rows)
+			} else if (typeof model?.resize === 'function') {
+				model.resize(cols, rows)
+			}
+		}
+
+		function resolveBufferCellColors(terminal, fallbackBg, fallbackFg) {
+			const active = terminal?.buffer?.active
+			if (active === undefined || active === null || typeof active.getLine !== 'function') return undefined
+			const row = (active.viewportY ?? 0) + (active.cursorY ?? 0)
+			const line = active.getLine(row)
+			if (line === undefined || line === null || typeof line.getCell !== 'function') return undefined
+			const cell = line.getCell(active.cursorX ?? 0)
+			const theme = terminal?.options?.theme ?? {}
+			const ansi = [
+				theme.black, theme.red, theme.green, theme.yellow,
+				theme.blue, theme.magenta, theme.cyan, theme.white,
+				theme.brightBlack, theme.brightRed, theme.brightGreen, theme.brightYellow,
+				theme.brightBlue, theme.brightMagenta, theme.brightCyan, theme.brightWhite,
+			]
+			const decodeColor = (isPalette, isRgb, rawColor, fallback) => {
+				if (isRgb) {
+					const r = (rawColor >> 16) & 255
+					const g = (rawColor >> 8) & 255
+					const b = rawColor & 255
+					return `rgb(${r}, ${g}, ${b})`
+				}
+				if (isPalette) {
+					if (rawColor >= 0 && rawColor < 16 && typeof ansi[rawColor] === 'string') return ansi[rawColor]
+					if (rawColor >= 16 && rawColor < 232) {
+						const idx = rawColor - 16
+						const levels = [0, 95, 135, 175, 215, 255]
+						const r = levels[Math.floor(idx / 36)]
+						const g = levels[Math.floor((idx % 36) / 6)]
+						const b = levels[idx % 6]
+						return `rgb(${r}, ${g}, ${b})`
+					}
+					if (rawColor >= 232 && rawColor <= 255) {
+						const v = 8 + (rawColor - 232) * 10
+						return `rgb(${v}, ${v}, ${v})`
+					}
+				}
+				return fallback
+			}
+			let fg = fallbackFg
+			let bg = fallbackBg
+			if (cell !== undefined && cell !== null) {
+				try {
+					const fgColor = typeof cell.getFgColor === 'function' ? cell.getFgColor() : undefined
+					const bgColor = typeof cell.getBgColor === 'function' ? cell.getBgColor() : undefined
+					const fgPalette = typeof cell.isFgPalette === 'function' && cell.isFgPalette()
+					const fgRgb = typeof cell.isFgRGB === 'function' && cell.isFgRGB()
+					const bgPalette = typeof cell.isBgPalette === 'function' && cell.isBgPalette()
+					const bgRgb = typeof cell.isBgRGB === 'function' && cell.isBgRGB()
+					fg = decodeColor(fgPalette, fgRgb, fgColor, fallbackFg)
+					bg = decodeColor(bgPalette, bgRgb, bgColor, fallbackBg)
+					if (typeof cell.isInverse === 'function' && cell.isInverse() !== 0) {
+						const swap = fg
+						fg = bg
+						bg = swap
+					}
+				} catch {
+					// fall back to theme colors
+				}
+			}
+			return { background: bg, foreground: fg }
 		}
 
 		function observeTerminalCursor(terminal, host, preferredCursor) {
 			if (typeof terminal?.onRender !== 'function') return { dispose() {} }
-			return terminal.onRender(() => {
+			const lastVars = new Map()
+			const writeVar = (name, value) => {
+				if (lastVars.get(name) === value) return
+				lastVars.set(name, value)
+				host?.style?.setProperty?.(name, value)
+			}
+			const applyColors = (background, foreground) => {
+				const preferred = opaqueColor(preferredCursor?.(), () => background)
+				const backgroundLuminance = luminance(background)
+				const preferredLuminance = luminance(preferred)
+				const contrast =
+					(Math.max(backgroundLuminance, preferredLuminance) + 0.05) /
+					(Math.min(backgroundLuminance, preferredLuminance) + 0.05)
+				const fill = contrast >= 3 ? preferred : backgroundLuminance > 0.179 ? '#000000' : '#ffffff'
+				writeVar('--terminal-cursor', fill)
+				writeVar('--terminal-cursor-accent', luminance(fill) > 0.179 ? '#000000' : '#ffffff')
+				writeVar('--terminal-cursor-cell-background', background)
+				writeVar('--terminal-cursor-cell-foreground', foreground)
+			}
+			const updateFromBufferOrDom = () => {
 				try {
+					const hasBuffer = typeof terminal?.buffer?.active?.getLine === 'function'
+					if (hasBuffer) {
+						const theme = terminal?.options?.theme ?? {}
+						const fallbackBg = theme.background ?? '#151517'
+						const fallbackFg = theme.foreground ?? '#ffffff'
+						const resolved = resolveBufferCellColors(terminal, fallbackBg, fallbackFg)
+						if (resolved !== undefined) {
+							applyColors(opaqueColor(resolved.background, () => fallbackBg), resolved.foreground)
+							return
+						}
+					}
+					// Fallback: DOM computed style when terminal.buffer is unavailable
 					const cursor = host?.querySelector?.('.xterm-cursor') ?? null
 					if (cursor === null) return
 					cursor.classList.remove('xterm-cursor')
@@ -498,24 +613,37 @@ window.__ModuleLoader__.load({
 					} finally {
 						cursor.classList.add('xterm-cursor')
 					}
-					const preferred = opaqueColor(preferredCursor?.(), () => background)
-					const backgroundLuminance = luminance(background)
-					const preferredLuminance = luminance(preferred)
-					const contrast =
-						(Math.max(backgroundLuminance, preferredLuminance) + 0.05) /
-						(Math.min(backgroundLuminance, preferredLuminance) + 0.05)
-					const fill = contrast >= 3 ? preferred : backgroundLuminance > 0.179 ? '#000000' : '#ffffff'
-					host?.style?.setProperty?.('--terminal-cursor', fill)
-					host?.style?.setProperty?.(
-						'--terminal-cursor-accent',
-						luminance(fill) > 0.179 ? '#000000' : '#ffffff',
-					)
-					host?.style?.setProperty?.('--terminal-cursor-cell-background', background)
-					host?.style?.setProperty?.('--terminal-cursor-cell-foreground', foreground)
+					applyColors(background, foreground)
 				} catch {
 
 				}
+			}
+
+			let rafId
+			let disposed = false
+			const sub = terminal.onRender(() => {
+				if (disposed) return
+				const hasBuffer = typeof terminal?.buffer?.active?.getLine === 'function'
+				if (hasBuffer && typeof globalThis.requestAnimationFrame === 'function') {
+					if (rafId !== undefined) return
+					rafId = globalThis.requestAnimationFrame(() => {
+						rafId = undefined
+						if (!disposed) updateFromBufferOrDom()
+					})
+					return
+				}
+				updateFromBufferOrDom()
 			})
+			return {
+				dispose() {
+					disposed = true
+					if (rafId !== undefined && typeof globalThis.cancelAnimationFrame === 'function') {
+						globalThis.cancelAnimationFrame(rafId)
+						rafId = undefined
+					}
+					sub?.dispose?.()
+				},
+			}
 		}
 
 		function luminance(color) {
@@ -680,6 +808,8 @@ window.__ModuleLoader__.load({
 				const emulator = new xterm.Terminal({
 					minimumContrastRatio: 4.5,
 					cursorBlink: true,
+					customGlyphs: true,
+					rescaleOverlappingGlyphs: true,
 					fontSize: latest.current.fontSize,
 					fontFamily: latest.current.fontFamily,
 					scrollback: live.current.state.environment?.scrollback ?? 0,
@@ -708,20 +838,36 @@ window.__ModuleLoader__.load({
 				const input = emulator.onData((data) => model.write(data))
 				const cursor = observeTerminalCursor(emulator, node, () => latest.current.cursor)
 
+				let resizeTimer
+				let pendingCols
+				let pendingRows
+				let disposed = false
+				const scheduleModelResize = (cols, rows) => {
+					pendingCols = cols
+					pendingRows = rows
+					if (resizeTimer !== undefined) clearTimeout(resizeTimer)
+					resizeTimer = setTimeout(() => {
+						resizeTimer = undefined
+						if (!disposed && typeof model?.resize === 'function') {
+							model.resize(pendingCols, pendingRows)
+						}
+					}, 60)
+					resizeTimer?.unref?.()
+				}
 				const measure = () => {
 					const liveState = live.current
 					if (!liveState.visible || !liveState.state.writable) return
 					if (node.clientWidth === 0 || node.clientHeight === 0) return
-					fitScreen(emulator, liveState.state, model)
+					fitScreen(emulator, liveState.state, model, { onResize: scheduleModelResize })
 				}
 				const observer = new ResizeObserver(measure)
 				observer.observe(node)
 
-				if (globalThis.document?.fonts !== undefined) {
+				if (getAppearance().nerdFont && globalThis.document?.fonts !== undefined) {
 					globalThis.document.fonts
 						.load(`16px "${NERD_FONT_FAMILY}"`)
 						.then(() => {
-
+							if (disposed) return
 							const family = emulator.options.fontFamily
 							emulator.options.fontFamily = `${family}, sans-serif`
 							emulator.options.fontFamily = family
@@ -731,6 +877,11 @@ window.__ModuleLoader__.load({
 				}
 
 				return () => {
+					disposed = true
+					if (resizeTimer !== undefined) {
+						clearTimeout(resizeTimer)
+						resizeTimer = undefined
+					}
 					observer.disconnect()
 					input.dispose()
 					cursor.dispose()
@@ -867,13 +1018,14 @@ window.__ModuleLoader__.load({
 			const readOnly = state.phase === 'connected' && state.info?.state === 'running' && !state.writable
 
 			const statusChildren = []
-			if (status !== undefined) statusChildren.push(status)
+			if (status !== undefined) statusChildren.push(h('span', { key: 'status' }, status))
 			if (readOnly) {
 				statusChildren.push(
 					' ',
 					h(
 						DtaButton,
 						{
+							key: 'control',
 							variant: 'outline',
 							size: 'sm',
 							onClick: () => {
@@ -889,6 +1041,7 @@ window.__ModuleLoader__.load({
 					h(
 						DtaButton,
 						{
+							key: 'retry',
 							variant: 'outline',
 							size: 'sm',
 							onClick: () => {
@@ -900,7 +1053,7 @@ window.__ModuleLoader__.load({
 					),
 				)
 			}
-			if (ended) statusChildren.push(newTerminal)
+			if (ended) statusChildren.push(React.cloneElement(newTerminal, { key: 'new' }))
 
 			return h(
 				'section',
@@ -1069,8 +1222,24 @@ window.__ModuleLoader__.load({
 		function apply(ctx) {
 			const t = ctx.locale.bind(NS)
 
-			globalThis.document?.fonts?.load(`16px "${NERD_FONT_FAMILY}"`)?.catch(() => {})
 			ctx.effect(() => registerStyles(), 'terminal-appearance: styles')
+			if (getAppearance().nerdFont === true) {
+				globalThis.document?.fonts?.load(`16px "${NERD_FONT_FAMILY}"`)?.catch(() => {})
+			}
+			ctx.effect(() => {
+				if (typeof globalThis.addEventListener !== 'function') return () => {}
+				const onStorage = (event) => {
+					if (event?.key !== STORAGE_KEY && event?.key !== null) return
+					const next = readAppearance()
+					if (next.scheme === appearance.scheme && next.nerdFont === appearance.nerdFont) return
+					appearance = Object.freeze(next)
+					for (const listener of [...appearanceListeners]) listener()
+				}
+				globalThis.addEventListener('storage', onStorage)
+				return () => {
+					globalThis.removeEventListener?.('storage', onStorage)
+				}
+			}, 'terminal-appearance: cross-tab appearance sync')
 			ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'terminal-appearance: copy')
 
 			const occurrence = (sessionId, key) =>
