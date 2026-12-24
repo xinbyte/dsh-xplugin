@@ -12,6 +12,7 @@
     "test": "node scripts/build.mjs --test",
     "test:e2e": "node scripts/build.mjs --test --e2e",
     "clean": "node scripts/build.mjs --clean",
+    "check": "node scripts/check.mjs",
     "packages:publish": "node scripts/publish-packages.mjs",
     "packages:dry-run": "node scripts/publish-packages.mjs --dry-run",
     "packages:publish:npm": "node scripts/publish-npmjs.mjs",

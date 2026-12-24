@@ -3,6 +3,7 @@
 ```bash
 export PATH={{GT_BIN_DIR}}:$PATH
 export GITEA_CLI_NO_UPDATE_NOTIFIER=1
+# 首次使用时可运行 gt --version 确认版本，后续调用无需重复检查
 gt --version
 ```
 
@@ -10,4 +11,4 @@ gt --version
 
 ---
 
-以下为官方 gitea-cli `v2.1.0` 的 `gt` Skill 原文。
+以下为官方 gitea-cli `v{{GT_VERSION}}` 的 `gt` Skill 原文。

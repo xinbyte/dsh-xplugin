@@ -400,6 +400,36 @@ try {
 		assert.match(run.warnings[0], pattern, `${label} 应给出明确告警`)
 		assert.equal(typeof run.effects[0].dispose, 'function', `${label} 仍应返回清理函数`)
 	}
+
+	// Commit 4: 平台/架构运行时校验、stat 签名 SHA-256 缓存、块标量头行内注释、未知可选顶层字段容错
+	const platformInfo = writeVersionInfo('gt-platform.json', { sha256: fakeSha256, platform: 'linux-amd64' })
+	const mismatch = validateGtBinary({
+		binaryPath: validBinary,
+		versionInfoPath: platformInfo,
+		runtime: { platform: 'darwin', arch: 'arm64' },
+	})
+	assert.equal(mismatch.ok, false, '不匹配的运行时平台应被拒绝')
+	assert.equal(mismatch.reason, 'platform-mismatch')
+
+	const { utimesSync } = await import('node:fs')
+	const aged = new Date(Date.now() - 10_000)
+	utimesSync(validBinary, aged, aged)
+	const firstAged = validateGtBinary({ binaryPath: validBinary, versionInfoPath: validInfo })
+	assert.equal(firstAged.ok, true)
+	assert.equal(firstAged.hashCached, false)
+	const secondAged = validateGtBinary({ binaryPath: validBinary, versionInfoPath: validInfo })
+	assert.equal(secondAged.ok, true)
+	assert.equal(secondAged.hashCached, true, '相同 stat 签名且非最近修改文件应命中 SHA-256 缓存')
+
+	const headerComment = parseSkillDocument('---\nname: gt\ndescription: >- # inline comment\n  hello world\n---\nbody')
+	assert.equal(headerComment.ok, true, '块标量头应允许行内注释')
+	assert.equal(headerComment.meta.description, 'hello world')
+
+	const unknownOptional = parseSkillDocument(
+		'---\nname: gt\ndescription: valid desc\nallowed-tools: [Bash, Read]\nmetadata:\n  author: upstream\n  tags:\n    - git\n---\nbody',
+	)
+	assert.equal(unknownOptional.ok, true, '未知可选顶层字段（含 flow 数组与嵌套块）应容错跳过')
+	assert.equal(unknownOptional.meta.description, 'valid desc')
 } finally {
 	rmSync(tempRoot, { recursive: true, force: true })
 }
