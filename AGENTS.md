@@ -20,4 +20,14 @@ npm run clean   # 清理 dist/、构建生成物与宿主模块临时软链
 
 ## 本地覆盖
 
-如所在环境需要自定义 SSH 配置路径、私有 Gitea 实例、agent 发现策略或发布方式，请在仓库根目录创建 `AGENTS.local.md`（已被 `.gitignore` 忽略）。
+如所在环境需要自定义 SSH 配置路径、私有 Gitea 实例、agent 发现策略或发布方式，请在仓库根目录创建 `AGENTS.local.md`（已被 `.gitignore` 忽略）。建议至少包含以下占位字段（按本机实际填写，勿提交到 git）：
+
+```markdown
+# AGENTS.local.md（仅本地保存，已被 .gitignore 忽略）
+- 仓库本地路径：<path-to-repo>
+- SSH 配置（`-F` 固定路径）：<path-to-ssh-config>
+- 授权主机别名：<alias-1>, <alias-2>
+- ssh-agent socket 发现方式：先查 `$SSH_AUTH_SOCK`，否则参考 `dsh-ssh-key-guard` 的 `ssh-agent-discovery` skill
+- Gitea 规范域名与包发布令牌来源：https://<gitea-host>（通过环境变量 `GITEA_TOKEN` 注入）
+- DSH profile 目录与权限说明：<path-to-dsh-profile>
+```
