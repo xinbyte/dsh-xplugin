@@ -28,7 +28,8 @@
   "xplugin": {
     "build": {
       "outputs": [
-        "lib/skill-meta.json"
+        "lib/skill-meta.json",
+        "lib/gt-cli-meta.json"
       ]
     }
   },

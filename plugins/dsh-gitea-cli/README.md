@@ -40,8 +40,8 @@ DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物
 
 - 自动设置 `GITEA_CLI_NO_UPDATE_NOTIFIER=1`；
 - 硬禁 `gt auth token`（即使前置 `-R` 等全局参数，退出码 `4`）；
-- 阻止 `--editor` / `--web` 交互陷阱（退出码 `2`；显式 `DSH_GT_ALLOW_INTERACTIVE=1` 可放行）；
-- 仅拦截不可逆删除 `repo delete` / `release delete`（退出码 `2`；用户确认后设 `DSH_GT_ALLOW_DELETE=1` 放行），常规读/评/建 PR/查 CI 无感直通；
+- 阻止 `-e` / `--editor` / `-w` / `--web` / `--interactive` / `--select` 交互陷阱（基于构建期从内置 `gt` 提取的 `lib/gt-cli-meta.json` 精确区分命令别名、多级子命令及布尔/带值短选项，退出码 `2`；显式 `DSH_GT_ALLOW_INTERACTIVE=1` 可放行）；
+- 仅拦截不可逆删除 `repo delete` / `release delete`（含别名 `repo rm` / `release rm`，退出码 `2`；用户确认后设 `DSH_GT_ALLOW_DELETE=1` 放行），常规读/评/建 PR/查 CI 无感直通；
 - 对超长 `run logs` / `pr diff` / `api` / `issue view` / `pr view` 非 JSON 输出（默认 `> 32 KiB`，`--raw-full` 或 `DSH_GT_MAX_OUTPUT_BYTES=0` 关闭）自动落盘为 `0600` 临时文件并返回 40 行头部 + 80 行尾部摘要与路径；带 `--json`/`--jq` 时仅在超过 `256 KiB` 时落盘并提示路径，绝不从中间截断破坏 JSON 结构。
 
 ## 注入的 Skill：官方 gt
