@@ -875,6 +875,50 @@ writeFileSync(rapidSsh, 'Host rapid-bbbb\n')
 assert.ok(rapidRun.render().includes('| `rapid-bbbb` | ssh / scp |'), '同一毫秒内等长覆写后应读取新别名')
 assert.ok(!rapidRun.render().includes('rapid-aaaa'), '旧别名不应在快速覆写后残留')
 
+// Commit 2: forceConfigPath ↔ aliasTable 联动、收紧路径校验、Host=/Include=/引号解析、规则来源与 skill 加固
+const linkedCfg = join(cacheDir, 'linked.conf')
+writeFileSync(linkedCfg, 'Host linked-host\n')
+const linkedFlag = { value: linkedCfg, get() { return this.value } }
+const linkedRun = capture({ forceConfigPath: linkedFlag })
+const linkedRendered = linkedRun.render()
+assert.ok(linkedRendered.includes('| `linked-host` | ssh / scp |'), '未显式设 sshConfigPath 时别名表应跟随 forceConfigPath')
+assert.ok(linkedRendered.includes(linkedCfg), '授权主机标题应显示动态跟随的 forceConfigPath')
+
+for (const bad of ['/tmp/a/../b', '/tmp/a\x00b', '/tmp/a;b', '/tmp/a|b', '/tmp/a*b']) {
+	assert.throws(() => capture({ forceConfigPath: bad }), /不能包含/, `非法 forceConfigPath 应拒绝：${JSON.stringify(bad)}`)
+}
+
+const syntaxDir = join(cacheDir, 'syntax')
+mkdirSync(syntaxDir, { recursive: true })
+const syntaxInc = join(syntaxDir, 'extra.conf')
+const syntaxMain = join(syntaxDir, 'main.conf')
+writeFileSync(syntaxInc, 'Host="inc-eq-host" inc-plain\n')
+writeFileSync(syntaxMain, 'Include=extra.conf\nHost=eq-a "eq b"\nHost "unclosed\n')
+assert.deepEqual(
+	discoverAliases(syntaxMain),
+	['eq b', 'eq-a', 'inc-eq-host', 'inc-plain'],
+	'应兼容 Include=/Host=/引号别名并丢弃未闭合引号',
+)
+
+const globFanoutDir = join(cacheDir, 'fanout')
+mkdirSync(globFanoutDir, { recursive: true })
+const fanoutMain = join(globFanoutDir, 'config')
+writeFileSync(fanoutMain, 'Include items/*.conf\nHost fanout-root\n')
+const itemsDir = join(globFanoutDir, 'items')
+mkdirSync(itemsDir, { recursive: true })
+for (let i = 0; i < 66; i += 1) {
+	writeFileSync(join(itemsDir, `f-${String(i).padStart(3, '0')}.conf`), `Host fh-${i}\n`)
+}
+const fanoutAliases = discoverAliases(fanoutMain)
+assert.ok(fanoutAliases.length <= 64, 'Include fanout 应受 MAX_INCLUDE_FILES/MAX_ALIASES 限制')
+
+assert.ok(defaultText.includes('user` 角色消息') || defaultText.includes('user 角色消息'), 'rules.md 应声明仅 user 角色消息可授权')
+assert.ok(defaultText.includes('curl -K -'), 'rules.md 应推荐 stdin/curl -K -')
+assert.ok(defaultText.includes('`gt`'), 'rules.md 应明确兼容官方 Forge CLI (gt)')
+for (const needle of ['SSH_AUTH_SOCK:-', '-a?*', 'XDG_RUNTIME_DIR', '.ssh/agent', '[ -O "$s" ]', 'while IFS= read -r s', 'timeout 2']) {
+	assert.ok(skill.content.includes(needle), `ssh-agent-discovery.md 应包含：${needle}`)
+}
+
 const aliases = discoverAliases(sshConfig)
 console.log(
 	'PASS  sections=%d  aliasDiscovered=%d(%s)  commands=default:ssh,scp  flag=default:off+custom:on+agent-socket  skill=ssh-agent-discovery  volatile:live  client:detail-page-config  hardened=include+cache+escape  fallback=ok',
