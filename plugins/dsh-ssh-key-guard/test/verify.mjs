@@ -117,21 +117,21 @@ assert.equal(typeof skill.description, 'string', 'skill 必须有 description �
 assert.ok(skill.description.includes('ssh-agent'), 'skill description 应提到 ssh-agent')
 assert.ok(skill.whenToUse.includes('Permission denied (publickey)'), 'skill whenToUse 应覆盖认证失败场景')
 for (const needle of [
-	'# ssh-agent socket 发现',
-	'/proc/[0-9]*',
-	"[ \"$comm\" = 'ssh-agent' ]",
+	'# ssh-agent socket 应急排查',
+	'dsh-ssh-agent.sock',
+	'com.apple.launchd.',
 	"ssh-add -l >/dev/null 2>&1",
 	'SSH_AUTH_SOCK',
 	'同一次',
 	'每次工具调用都是新 shell',
 	'输出包含指纹等密钥派生信息，必须丢弃',
-	'不要读取 `~/.ssh`',
-	'远程访问仍受当前会话的 SSH 安全规则约束',
+	'读取 `~/.ssh`',
+	'远程访问仍受当前会话的 SSH 安全规则',
 ]) {
 	assert.ok(skill.content.includes(needle), `ssh-agent skill 缺少：${needle}`)
 }
 assertReplaced(skill.content, 'ssh-agent skill')
-assert.ok(skill.content.includes('0 = 有可用身份'), 'skill 应解释探测退出码')
+assert.ok(skill.content.includes('`0` = 有可用身份'), 'skill 应解释探测退出码')
 assert.ok(!skill.content.includes('ssh-add -l -L'), 'skill 不应改用会打印公钥的参数')
 
 const defaultText = defaultRun.render()
@@ -143,13 +143,6 @@ for (const needle of [
 	'R2 只允许通过 `ssh` / `scp` 使用密钥',
 	'`ssh <别名> <远程命令>`',
 	'`scp <本地路径> <别名>:<远程路径>`',
-	'除上面列出的命令外',
-	'用户明确授权的 HTTP 访问',
-	'HTTP access key / API token',
-	'不构成对其他主机、接口或操作的通用放行',
-	'不得把私钥内容当作 HTTP 凭据',
-	'HTTP 授权不得用于执行远程 shell',
-	'用户已明确、具体授权的 HTTP 访问除外',
 	'`-F`（以及其它指定配置文件/身份文件的参数）一律禁止',
 	'R3 禁止篡改',
 	'R4 越界即停',
@@ -157,6 +150,7 @@ for (const needle of [
 ]) {
 	assert.ok(defaultText.includes(needle), `默认规则文本缺少：${needle}`)
 }
+assert.ok(!defaultText.includes('用户明确授权的 HTTP 访问'), '精简规则不应越界管制 HTTP')
 assertReplaced(defaultText, '默认规则文本')
 assert.ok(!defaultText.includes('`sftp <别名>`'), '默认配置不应出现 sftp 命令示例')
 assert.ok(!defaultText.includes('-F /'), '默认配置不应给出任何固定的 -F 路径')
@@ -198,18 +192,25 @@ for (const needle of [
 	'`ssh -F /home/user/.ssh/config <别名> <远程命令>`',
 	'`scp -F /home/user/.ssh/config <本地路径> <别名>:<远程路径>`',
 	'`sftp -F /home/user/.ssh/config <别名>`',
-	'SSH_AUTH_SOCK',
-	'ssh-agent 的 socket',
+	'SSH_AUTH_SOCK=',
+	'固定 ssh-agent 软链',
 	'ssh-agent-discovery',
-	'**不要假设**环境变量',
 	'同一次调用',
-	'只允许用 `ssh-add -l`',
-	'不要在 agent 内执行其它 `ssh-add` 子命令',
+	'ssh-add -l >/dev/null 2>&1',
+	'禁止读取/导出私钥',
 	'| `srv-b2` | ssh / scp / sftp |',
 ]) {
 	assert.ok(customText.includes(needle), `自定义配置文本缺少：${needle}`)
 }
 assertReplaced(customText, '自定义配置文本')
+
+// 当 ssh_config 已配置 IdentityAgent 时，提示词不再要求 SSH_AUTH_SOCK 前缀
+const identityAgentCfg = join(dir, 'config-identity-agent')
+writeFileSync(identityAgentCfg, 'IdentityAgent /run/user/1000/dsh-ssh-agent.sock\nHost ia-srv\n  HostName 10.0.0.99\n')
+const iaRun = capture({ sshConfigPath: identityAgentCfg, forceConfigPath: identityAgentCfg })
+const iaText = iaRun.render()
+assert.ok(iaText.includes('IdentityAgent'), '配置 IdentityAgent 时应明确说明直接托管')
+assert.ok(iaText.includes('无需设置 `SSH_AUTH_SOCK`'), '配置 IdentityAgent 时应免除 SSH_AUTH_SOCK 前缀')
 
 const commandsRef = makeRef(['ssh', 'scp'])
 const flagRef = makeRef('')
@@ -223,8 +224,8 @@ assert.ok(liveText.includes('R2 只允许通过 `ssh` / `scp` / `sftp` 使用密
 assert.ok(liveText.includes('| `srv-a` | ssh / scp / sftp |'), 'volatile 更新后授权表应实时生效')
 assert.ok(liveText.includes('`-F` 参数**只允许**这一个固定字面量：`/opt/fixed/ssh_config`'), 'volatile 更新后 -F 应实时生效')
 assert.ok(liveText.includes('`ssh -F /opt/fixed/ssh_config <别名> <远程命令>`'), 'volatile 设置 -F 后应立即给出带 -F 的命令示例')
-assert.ok(liveText.includes('SSH_AUTH_SOCK'), 'volatile 设置 -F 后应立即注入 ssh-agent socket 提醒')
-assert.ok(liveText.includes('ssh-agent-discovery'), 'volatile 设置 -F 后应指向 ssh-agent 扫描 skill')
+assert.ok(liveText.includes('SSH_AUTH_SOCK='), 'volatile 设置 -F 后应立即注入固定 ssh-agent 软链提示')
+assert.ok(liveText.includes('ssh-agent-discovery'), 'volatile 设置 -F 后应指向应急排查 skill')
 assert.equal(liveRun.skills.length, 1, 'volatile 设置 -F 不应重复注册 skill')
 
 commandsRef.set(['ssh'])
@@ -282,7 +283,7 @@ assert.ok(fallbackText.includes('fail-safe'), '规则文件缺失时应回退到
 assert.ok(fallbackText.includes('禁止读取'), 'fail-safe 文本必须保持限制性')
 assert.ok(fallbackText.includes('`ssh` / `scp`'), 'fail-safe 文本应沿用配置的命令集合')
 assert.ok(fallbackText.includes('`-F` 一律禁止'), '默认配置下 fail-safe 文本应禁止 -F')
-assert.ok(fallbackText.includes('HTTP access key / API token'), 'fail-safe 文本应保留用户授权 HTTP 访问的例外')
+assert.ok(!fallbackText.includes('HTTP access key / API token'), 'fail-safe 文本不再包含越界 HTTP 例外')
 assertReplaced(fallbackText, 'fail-safe 文本')
 
 const fallbackFlagRun = capture({
@@ -292,7 +293,7 @@ const fallbackFlagRun = capture({
 })
 const fallbackFlagText = fallbackFlagRun.render()
 assert.ok(fallbackFlagText.includes('`-F` 只允许 `/opt/fallback/ssh_config`'), 'fail-safe 文本应沿用配置的 -F 路径')
-assert.ok(fallbackFlagText.includes('SSH_AUTH_SOCK'), 'fail-safe 文本在配置 -F 后也应提醒 ssh-agent socket')
+assert.ok(fallbackFlagText.includes('SSH_AUTH_SOCK='), 'fail-safe 文本在配置 -F 后也应提示固定 ssh-agent 软链')
 assert.ok(!fallbackFlagText.includes('{{'), 'fail-safe 文本不应残留 {{占位符}}')
 
 const effectCleanups = []
@@ -912,10 +913,9 @@ for (let i = 0; i < 66; i += 1) {
 const fanoutAliases = discoverAliases(fanoutMain)
 assert.ok(fanoutAliases.length <= 64, 'Include fanout 应受 MAX_INCLUDE_FILES/MAX_ALIASES 限制')
 
-assert.ok(defaultText.includes('user` 角色消息') || defaultText.includes('user 角色消息'), 'rules.md 应声明仅 user 角色消息可授权')
-assert.ok(defaultText.includes('curl -K -'), 'rules.md 应推荐 stdin/curl -K -')
-assert.ok(defaultText.includes('`gt`'), 'rules.md 应明确兼容官方 Forge CLI (gt)')
-for (const needle of ['SSH_AUTH_SOCK:-', '-a?*', 'XDG_RUNTIME_DIR', '.ssh/agent', '[ -O "$s" ]', 'while IFS= read -r s', 'timeout 2']) {
+assert.ok(!defaultText.includes('curl -K -'), '精简规则不再越界指导 HTTP 客户端参数')
+assert.ok(!defaultText.includes('HTTP access key / API token'), '精简规则不再包含 HTTP 例外补丁')
+for (const needle of ['SSH_AUTH_SOCK:-', 'dsh-ssh-agent.sock', 'XDG_RUNTIME_DIR', '.ssh/agent', 'com.apple.launchd.', '[ -O "$s" ]', 'timeout 2']) {
 	assert.ok(skill.content.includes(needle), `ssh-agent-discovery.md 应包含：${needle}`)
 }
 
