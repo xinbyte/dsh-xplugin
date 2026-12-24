@@ -24,12 +24,15 @@ const DEFAULT_SSH_CONFIG_PATH = join(homedir(), '.ssh', 'config')
 const MAX_ALIASES = 64
 const MAX_INCLUDE_DEPTH = 8
 const MAX_INCLUDE_FILES = 64
+const MAX_GLOB_CANDIDATES = 1024
+const FILE_CACHE_LIMIT = 128
 
 const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
 const DEFAULT_COMMANDS = ['ssh', 'scp']
 
-const FORCE_CONFIG_PATH_PATTERN = /^(|\/[^\s~$`{}]*)$/
+const FORCE_CONFIG_PATH_PATTERN = /^(|\/[A-Za-z0-9._/-]+)$/
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 const CONFIG_KEYS = ['rulesPath', 'sshConfigPath', 'forceConfigPath', 'allowedCommands']
 
@@ -67,9 +70,12 @@ function normalizeConfig(config = {}) {
 			throw new Error(`ssh-key-guard: 未知配置项 ${key}（可用：${CONFIG_KEYS.join('、')}）`)
 		}
 	}
+	const rawSshConfigPath = readVolatile(config.sshConfigPath)
+	const explicitSshConfigPath = typeof rawSshConfigPath === 'string' && rawSshConfigPath.trim() !== ''
 	const settings = {
-		rulesPath: normalizeFilePath(config.rulesPath, DEFAULT_RULES_PATH, 'rulesPath'),
-		sshConfigPath: normalizeFilePath(config.sshConfigPath, DEFAULT_SSH_CONFIG_PATH, 'sshConfigPath'),
+		rulesPath: normalizeFilePath(config.rulesPath, DEFAULT_RULES_PATH, 'rulesPath', PACKAGE_DIR),
+		sshConfigPath: normalizeSshConfigPath(config.sshConfigPath, DEFAULT_SSH_CONFIG_PATH),
+		explicitSshConfigPath,
 		forceConfigPath: config.forceConfigPath,
 		allowedCommands: config.allowedCommands,
 	}
@@ -85,13 +91,30 @@ export function readLiveSettings(settings) {
 	}
 }
 
-function normalizeFilePath(value, fallback, key) {
+function normalizeFilePath(value, fallback, key, baseDir = PACKAGE_DIR) {
 	if (value === undefined || value === null) return fallback
 	const plain = readVolatile(value)
 	if (plain === undefined || plain === null) return fallback
 	if (typeof plain !== 'string') throw new Error(`ssh-key-guard: ${key} 必须是字符串`)
 	const trimmed = plain.trim()
-	return trimmed === '' ? fallback : resolve(PACKAGE_DIR, trimmed)
+	return trimmed === '' ? fallback : resolve(baseDir, trimmed)
+}
+
+function normalizeSshConfigPath(value, fallback) {
+	if (value === undefined || value === null) return fallback
+	const plain = readVolatile(value)
+	if (plain === undefined || plain === null) return fallback
+	if (typeof plain !== 'string') throw new Error('ssh-key-guard: sshConfigPath 必须是字符串')
+	const trimmed = plain.trim()
+	if (trimmed === '') return fallback
+	const home = resolveHome() ?? homedir()
+	if (trimmed === '~') return home
+	if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return join(home, trimmed.slice(2))
+	return isAbsolute(trimmed) ? trimmed : resolve(home, trimmed)
+}
+
+function hasParentTraversal(filePath) {
+	return filePath.split('/').includes('..')
 }
 
 function normalizeForceConfigPath(value) {
@@ -99,11 +122,14 @@ function normalizeForceConfigPath(value) {
 	if (typeof value !== 'string') throw new Error('ssh-key-guard: forceConfigPath 必须是字符串')
 	const trimmed = value.trim()
 	if (trimmed === '') return ''
+	if (CONTROL_CHAR_RE.test(trimmed)) {
+		throw new Error('ssh-key-guard: forceConfigPath 不能包含控制字符')
+	}
 	if (!isAbsolute(trimmed)) {
 		throw new Error('ssh-key-guard: forceConfigPath 必须是绝对路径（不允许 `~` 展开、相对路径、变量或拼接）')
 	}
-	if (!FORCE_CONFIG_PATH_PATTERN.test(trimmed)) {
-		throw new Error('ssh-key-guard: forceConfigPath 不能包含 `~`、`$`、反引号、花括号或空白字符')
+	if (!FORCE_CONFIG_PATH_PATTERN.test(trimmed) || hasParentTraversal(trimmed)) {
+		throw new Error('ssh-key-guard: forceConfigPath 不能包含 `..`、`~`、`$`、反引号、花括号、空白或非法字符（仅允许 /A-Za-z0-9._-）')
 	}
 	return trimmed
 }
@@ -161,6 +187,11 @@ function registerAgentSkill(ctx) {
 	})
 }
 
+function effectiveSshConfigPath(settings, live) {
+	if (settings.explicitSshConfigPath) return settings.sshConfigPath
+	return live.forceConfigPath || DEFAULT_SSH_CONFIG_PATH
+}
+
 function renderRules(settings) {
 	let live
 	try {
@@ -168,6 +199,7 @@ function renderRules(settings) {
 	} catch (error) {
 		return invalidConfigRules(error)
 	}
+	const sshConfigPath = effectiveSshConfigPath(settings, live)
 	const template = readCachedText(settings.rulesPath)
 	if (template === null) {
 		return fallbackRules(settings, live)
@@ -177,8 +209,8 @@ function renderRules(settings) {
 		'{{COMMAND_EXAMPLES}}': commandExamples(live.commands),
 		'{{FORCE_CONFIG_NOTE}}': forceConfigNote(live.forceConfigPath, live.commands),
 		'{{SSH_AGENT_NOTE}}': sshAgentNote(live.forceConfigPath),
-		'{{SSH_CONFIG_PATH}}': formatCodeSpan(settings.sshConfigPath),
-		'{{ALIASES}}': aliasTable(settings.sshConfigPath, live.commands),
+		'{{SSH_CONFIG_PATH}}': formatCodeSpan(sshConfigPath),
+		'{{ALIASES}}': aliasTable(sshConfigPath, live.commands),
 	}
 
 	// 单遍替换：配置/路径值里出现的 {{...}} 保持字面量，不会被已替换内容再次展开。
@@ -189,7 +221,7 @@ function renderRules(settings) {
 }
 
 function fallbackRules(settings, live) {
-	const flagNote = live.forceConfigPath === '' ? '（`-F` 一律禁止）' : `（\`-F\` 只允许 \`${live.forceConfigPath}\`）`
+	const flagNote = live.forceConfigPath === '' ? '（`-F` 一律禁止）' : `（\`-F\` 只允许 ${formatCodeSpan(live.forceConfigPath)}）`
 	const agentNote =
 		live.forceConfigPath === ''
 			? ''
@@ -236,19 +268,20 @@ function forceConfigNote(forceConfigPath, commands) {
 	if (forceConfigPath === '') {
 		return `本插件未配置 \`-F\` 路径：\`-F\`（以及其它指定配置文件/身份文件的参数）一律禁止；${formatCommands(commands)} 使用默认配置。`
 	}
+	const safePath = sanitizeInlineText(forceConfigPath)
 	return [
-		`\`-F\` 参数**只允许**这一个固定字面量：\`${forceConfigPath}\`，且只能出现在别名之前（可与上面任一命令组合）。`,
+		`\`-F\` 参数**只允许**这一个固定字面量：${formatCodeSpan(safePath)}，且只能出现在别名之前（可与上面任一命令组合）。`,
 		'禁止写成其它路径、`~` 展开、相对路径、变量/拼接/命令替换。',
-		`本会话的**每次**远程访问都必须带上 \`-F ${forceConfigPath}\`，不要省略、也不要换成其它配置文件：`,
-		...commands.map((command) => `- ${forceConfigExample(command, forceConfigPath)}`),
+		`本会话的**每次**远程访问都必须带上 ${formatCodeSpan(`-F ${safePath}`)}，不要省略、也不要换成其它配置文件：`,
+		...commands.map((command) => `- ${forceConfigExample(command, safePath)}`),
 	].join('\n')
 }
 
 function forceConfigExample(command, forceConfigPath) {
-	if (command === 'ssh') return `\`ssh -F ${forceConfigPath} <别名> <远程命令>\``
-	if (command === 'scp') return `\`scp -F ${forceConfigPath} <本地路径> <别名>:<远程路径>\`（或反向）`
-	if (command === 'sftp') return `\`sftp -F ${forceConfigPath} <别名>\``
-	return `\`${command} -F ${forceConfigPath} ...\``
+	if (command === 'ssh') return formatCodeSpan(`ssh -F ${forceConfigPath} <别名> <远程命令>`)
+	if (command === 'scp') return `${formatCodeSpan(`scp -F ${forceConfigPath} <本地路径> <别名>:<远程路径>`)}（或反向）`
+	if (command === 'sftp') return formatCodeSpan(`sftp -F ${forceConfigPath} <别名>`)
+	return formatCodeSpan(`${command} -F ${forceConfigPath} ...`)
 }
 
 function sshAgentNote(forceConfigPath) {
@@ -305,9 +338,20 @@ function compareStrings(a, b) {
 // 某些文件系统的时间戳粒度约 1ms，最近修改的文件不信任签名，直接重读以覆盖同一毫秒内的等长覆写。
 const RAPID_EDIT_WINDOW_MS = 2000
 const fileTextCache = new Map()
+const sshAliasFileCache = new Map()
 
 function statSignature(stat) {
 	return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`
+}
+
+function lruSet(map, key, value, limit) {
+	if (map.has(key)) map.delete(key)
+	map.set(key, value)
+	while (map.size > limit) {
+		const oldest = map.keys().next()
+		if (oldest.done) break
+		map.delete(oldest.value)
+	}
 }
 
 function readCachedText(filePath) {
@@ -325,7 +369,10 @@ function readCachedText(filePath) {
 	const signature = statSignature(stat)
 	const cached = fileTextCache.get(filePath)
 	const recentlyModified = Date.now() - stat.mtimeMs < RAPID_EDIT_WINDOW_MS
-	if (cached !== undefined && cached.signature === signature && !recentlyModified) return cached.content
+	if (cached !== undefined && cached.signature === signature && !recentlyModified) {
+		lruSet(fileTextCache, filePath, cached, FILE_CACHE_LIMIT)
+		return cached.content
+	}
 	let content
 	try {
 		content = readFileSync(filePath, 'utf8')
@@ -333,8 +380,58 @@ function readCachedText(filePath) {
 		fileTextCache.delete(filePath)
 		return null
 	}
-	fileTextCache.set(filePath, { signature, content })
+	lruSet(fileTextCache, filePath, { signature, content }, FILE_CACHE_LIMIT)
 	return content
+}
+
+function readParsedSshFile(filePath) {
+	let stat
+	try {
+		stat = statSync(filePath)
+	} catch {
+		sshAliasFileCache.delete(filePath)
+		return null
+	}
+	if (!stat.isFile()) {
+		sshAliasFileCache.delete(filePath)
+		return null
+	}
+	const signature = statSignature(stat)
+	const cached = sshAliasFileCache.get(filePath)
+	const recentlyModified = Date.now() - stat.mtimeMs < RAPID_EDIT_WINDOW_MS
+	if (cached !== undefined && cached.signature === signature && !recentlyModified) {
+		lruSet(sshAliasFileCache, filePath, cached, FILE_CACHE_LIMIT)
+		return cached
+	}
+	let text
+	try {
+		text = readFileSync(filePath, 'utf8')
+	} catch {
+		sshAliasFileCache.delete(filePath)
+		return null
+	}
+	const aliases = []
+	const includes = []
+	for (const raw of text.split(/\r?\n/)) {
+		const line = raw.split('#')[0].trim()
+		if (line === '') continue
+		const includeMatch = /^Include(?:\s*=\s*|\s+)(.+)$/i.exec(line)
+		if (includeMatch !== null) {
+			for (const pattern of splitQuotedArgs(includeMatch[1])) {
+				includes.push(pattern)
+			}
+			continue
+		}
+		const hostMatch = /^Host(?:\s*=\s*|\s+)(.+)$/i.exec(line)
+		if (hostMatch === null) continue
+		for (const token of splitQuotedArgs(hostMatch[1])) {
+			if (token === '' || /[*?!]/.test(token)) continue
+			aliases.push(token)
+		}
+	}
+	const parsed = { signature, aliases, includes }
+	lruSet(sshAliasFileCache, filePath, parsed, FILE_CACHE_LIMIT)
+	return parsed
 }
 
 function pathExists(filePath) {
@@ -371,28 +468,15 @@ export function discoverAliases(sshConfigPath) {
 		if (visited.has(canonical)) return
 		visited.add(canonical)
 		processedFiles += 1
-		const text = readCachedText(canonical)
-		if (text === null) return
-		for (const raw of text.split(/\r?\n/)) {
-			const line = raw.split('#')[0].trim()
-			if (line === '') continue
-			const includeMatch = /^Include\s+(.+)$/i.exec(line)
-			if (includeMatch !== null) {
-				if (depth >= MAX_INCLUDE_DEPTH) continue
-				for (const pattern of splitIncludeArgs(includeMatch[1])) {
-					if (processedFiles >= MAX_INCLUDE_FILES) break
-					for (const target of expandIncludePattern(pattern, dirname(filePath))) {
-						if (processedFiles >= MAX_INCLUDE_FILES) break
-						visit(target, depth + 1)
-					}
-				}
-				continue
-			}
-			const match = /^Host\s+(.+)$/i.exec(line)
-			if (match === null) continue
-			for (const token of match[1].split(/\s+/)) {
-				if (token === '' || /[*?!]/.test(token)) continue
-				aliases.add(token)
+		const parsed = readParsedSshFile(canonical)
+		if (parsed === null) return
+		for (const alias of parsed.aliases) aliases.add(alias)
+		if (depth >= MAX_INCLUDE_DEPTH) return
+		for (const pattern of parsed.includes) {
+			if (processedFiles >= MAX_INCLUDE_FILES) break
+			for (const target of expandIncludePattern(pattern, dirname(filePath))) {
+				if (processedFiles >= MAX_INCLUDE_FILES) break
+				visit(target, depth + 1)
 			}
 		}
 	}
@@ -401,10 +485,11 @@ export function discoverAliases(sshConfigPath) {
 	return [...aliases].sort(compareStrings).slice(0, MAX_ALIASES)
 }
 
-function splitIncludeArgs(value) {
+function splitQuotedArgs(value) {
 	const args = []
 	let current = ''
 	let quote = null
+	let inToken = false
 	for (let index = 0; index < value.length; index += 1) {
 		const char = value[index]
 		if (quote !== null) {
@@ -420,16 +505,21 @@ function splitIncludeArgs(value) {
 		}
 		if (char === '"' || char === "'") {
 			quote = char
+			inToken = true
 		} else if (/\s/.test(char)) {
-			if (current !== '') {
-				args.push(current)
+			if (inToken) {
+				if (current !== '') args.push(current)
 				current = ''
+				inToken = false
 			}
 		} else {
 			current += char
+			inToken = true
 		}
 	}
-	if (current !== '') args.push(current)
+	// 未闭合引号视为无效 token，直接丢弃避免误授权截断别名。
+	if (quote !== null) return args
+	if (inToken && current !== '') args.push(current)
 	return args
 }
 
@@ -484,6 +574,7 @@ function expandGlob(pattern) {
 			}
 		}
 		for (const base of candidates) {
+			if (next.length >= MAX_GLOB_CANDIDATES) break
 			if (!magic) {
 				const candidate = join(base, segment)
 				if (pathExists(candidate)) next.push(candidate)
@@ -498,6 +589,7 @@ function expandGlob(pattern) {
 			names.sort(compareStrings)
 			const allowDot = segment.startsWith('.')
 			for (const name of names) {
+				if (next.length >= MAX_GLOB_CANDIDATES) break
 				if (name.startsWith('.') && !allowDot) continue
 				if (matcher.test(name)) next.push(join(base, name))
 			}

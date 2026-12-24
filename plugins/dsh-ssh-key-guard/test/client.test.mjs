@@ -263,6 +263,7 @@ function mount(scope, active = 'zh') {
 		edit: face.edit,
 		resetField: face.resetField,
 		save: face.save,
+		retryLatest: face.retryLatest,
 		discard: face.discard,
 	}
 	return {
@@ -731,5 +732,88 @@ const pkg = JSON.parse(await readFile(PACKAGE_JSON_PATH, 'utf8'))
 assert.equal(typeof pkg.scripts?.test, 'string')
 assert.ok(pkg.scripts.test.includes('test/verify.mjs'), 'npm test 应运行 verify.mjs')
 assert.ok(pkg.scripts.test.includes('test/client.test.mjs'), 'npm test 应运行 client.test.mjs')
+
+// ---------------------------------------------------------------------------
+// NEW-4: ConfigFormModel races, saving disabled, no-op baseline reset, clear vs unset, retryLatest, path regex.
+// ---------------------------------------------------------------------------
+
+assert.equal(test.isValidFlagPath('/etc/ssh/ssh_config'), true)
+assert.equal(test.isValidFlagPath('/tmp/../etc/passwd'), false, '不允许 .. 路径穿越')
+assert.equal(test.isValidFlagPath('/tmp/a\x00b'), false, '不允许控制字符')
+assert.equal(test.isValidFlagPath('/tmp/a;b'), false, '不允许非法字符')
+
+{
+	// saving 中禁用输入控件，且保存成功后不清空在途期间修改的新草稿
+	const scope = createScope({ revision: 10 })
+	const m = mount(scope)
+	let settle
+	scope.setMutate((ops) => new Promise((resolve) => {
+		settle = () => {
+			applyOps(scope, ops)
+			resolve(true)
+		}
+	}))
+	m.face.edit('forceConfigPath', '/first/cfg')
+	const pending = m.face.save()
+	const during = m.render().nodes
+	const inputDuring = during.find((n) => n.type === 'input' && n.props.type === 'text')
+	assert.equal(inputDuring.props.disabled, true, 'saving 期间应禁用文本框')
+	// 在途期间用户继续修改
+	m.face.edit('forceConfigPath', '/second/cfg')
+	settle()
+	await pending
+	assert.equal(m.snapshot().dirty, true, '在途修改的草稿不应被旧保存成功清空')
+	assert.equal(m.snapshot().forceConfigPath.text, '/second/cfg')
+}
+
+{
+	// no-op 改回原值后应重置 baseline
+	const scope = createScope({ revision: 1 })
+	const m = mount(scope)
+	m.face.edit('forceConfigPath', '/temp/cfg')
+	m.face.edit('forceConfigPath', '')
+	assert.equal(m.snapshot().dirty, false)
+	// 宿主推进 revision 后再编辑，应以新 revision 为 baseline
+	scope.setSnapshot({ ...scope.getSnapshot(), revision: 9 })
+	m.face.edit('forceConfigPath', '/fresh/cfg')
+	await m.face.save()
+	assert.equal(scope.mutateCalls.at(-1).revision, 9, 'no-op 回退后应重置 baseline')
+}
+
+{
+	// base 非空时清空输入应发 set: ""（而不是 unset 回退到 base）
+	const scope = createScope({
+		revision: 3,
+		base: { allowedCommands: ['ssh', 'scp'], forceConfigPath: '/base/cfg' },
+		value: { allowedCommands: ['ssh', 'scp'], forceConfigPath: '/base/cfg' },
+		user: {},
+	})
+	const m = mount(scope)
+	m.face.edit('forceConfigPath', '')
+	await m.face.save()
+	assert.deepEqual(scope.mutateCalls[0].ops, [{ op: 'set', path: ['forceConfigPath'], value: '' }])
+}
+
+{
+	// retryLatest() 在冲突失败后使用当前最新 revision 重试，且失败态 UI 渲染 retryLatest 按钮
+	const scope = createScope({ revision: 4 })
+	const m = mount(scope)
+	scope.setMutate(async () => false)
+	m.face.edit('forceConfigPath', '/conflict/cfg')
+	await m.face.save()
+	assert.equal(m.snapshot().failed, true)
+	const { nodes } = m.render()
+	const retryBtn = buttonByText(nodes, test.zh.retryLatest)
+	assert.ok(retryBtn !== undefined, '保存失败时应渲染 retryLatest 按钮')
+	scope.setSnapshot({ ...scope.getSnapshot(), revision: 12 })
+	scope.setMutate(async (ops) => {
+		applyOps(scope, ops)
+		return true
+	})
+	await m.face.retryLatest()
+	assert.equal(scope.mutateCalls.at(-1).revision, 12, 'retryLatest 应使用最新 revision')
+	assert.equal(m.snapshot().failed, false)
+	assert.equal(m.snapshot().dirty, false)
+}
 
 console.log('PASS  client: no-primitives, slot+key, ops+revision, save/discard/readonly/error, a11y, zh/en locale')

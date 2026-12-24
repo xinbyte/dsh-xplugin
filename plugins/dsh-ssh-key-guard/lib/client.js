@@ -16,7 +16,8 @@ window.__ModuleLoader__.load({
 
 		const SUPPORTED_COMMANDS = ['ssh', 'scp', 'sftp']
 
-		const FLAG_PATH_PATTERN = /^(?:\/[^\s~$`{}]*)$/
+		const FLAG_PATH_PATTERN = /^(?:\/[A-Za-z0-9._/-]+)$/
+		const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
 		const FORCE_PATH_ID = 'ssh-key-guard-force-config-path'
 		const COMMANDS_LABEL_ID = 'ssh-key-guard-allowed-commands-label'
@@ -31,7 +32,7 @@ window.__ModuleLoader__.load({
 			flagLabel: '允许的 -F 固定路径',
 			flagHint: '留空 = 禁止 -F；非空必须是绝对路径，例如 /path/to/.ssh/config。配置后注入的规则会提醒 Agent 每次远程访问都带该 -F 路径，并提示先加载 ssh-agent-discovery skill 扫描正在运行的 ssh-agent、提取可用的 socket（SSH_AUTH_SOCK），而不是直接依赖环境变量。',
 			flagPlaceholder: '留空 = 禁止 -F',
-			invalidFlag: '必须是绝对路径，且不能包含 ~、$、反引号、花括号或空白字符',
+			invalidFlag: '必须是绝对路径（仅允许 /A-Za-z0-9._-，且不能含 .. 或控制字符）',
 			overridden: '已覆盖',
 			reset: '恢复默认',
 			unavailable: '当前无法编辑配置（插件未启用，或宿主未提供设置服务）',
@@ -39,6 +40,7 @@ window.__ModuleLoader__.load({
 			saveFailed: '保存失败：配置未通过校验，或被更高优先级的配置层覆盖',
 			save: '保存',
 			saving: '保存中…',
+			retryLatest: '按最新配置重试',
 			command_ssh: 'ssh（远程执行）',
 			command_scp: 'scp（复制文件）',
 			command_sftp: 'sftp（文件传输）',
@@ -52,7 +54,7 @@ window.__ModuleLoader__.load({
 			flagLabel: 'Allowed -F config path',
 			flagHint: 'Empty disables -F. A non-empty value must be an absolute path, e.g. /path/to/.ssh/config. When set, the injected rules remind the Agent to pass that -F path on every remote access and to load the ssh-agent-discovery skill first: it scans running ssh-agent processes and extracts a usable socket (SSH_AUTH_SOCK) instead of relying on the environment variable.',
 			flagPlaceholder: 'Empty = -F disabled',
-			invalidFlag: 'Must be an absolute path without ~, $, backticks, curly braces, or whitespace',
+			invalidFlag: 'Must be an absolute path using only /A-Za-z0-9._- without .. or control characters',
 			overridden: 'Overridden',
 			reset: 'Reset',
 			unavailable: 'Configuration is not editable (plugin disabled or no settings service on the Host)',
@@ -60,6 +62,7 @@ window.__ModuleLoader__.load({
 			saveFailed: 'Save failed: validation rejected the value, or a higher-priority layer overrides it',
 			save: 'Save',
 			saving: 'Saving…',
+			retryLatest: 'Retry with latest',
 			command_ssh: 'ssh (remote shell)',
 			command_scp: 'scp (copy files)',
 			command_sftp: 'sftp (file transfer)',
@@ -83,7 +86,10 @@ window.__ModuleLoader__.load({
 
 		function isValidFlagPath(value) {
 			const trimmed = typeof value === 'string' ? value.trim() : ''
-			return trimmed === '' || FLAG_PATH_PATTERN.test(trimmed)
+			if (trimmed === '') return true
+			if (CONTROL_CHAR_RE.test(trimmed)) return false
+			if (trimmed.split('/').includes('..')) return false
+			return FLAG_PATH_PATTERN.test(trimmed)
 		}
 
 		const FIELD_SPECS = [
@@ -138,8 +144,10 @@ window.__ModuleLoader__.load({
 		 * from the staged edits. The revision is the snapshot the first draft was
 		 * staged against (`baseline`), not whatever the Host may have published
 		 * since, so a concurrent write is reported as a failed save instead of
-		 * being silently overwritten. Successful saves clear the drafts; a refused
-		 * or rejected save keeps them so the user can correct or retry.
+		 * being silently overwritten. Successful saves clear only the submitted
+		 * drafts that were not modified during the request; refused or rejected
+		 * saves keep them so the user can correct, retry, or explicitly call
+		 * `retryLatest()` to rebase onto the current snapshot revision.
 		 */
 		class ConfigFormModel {
 			constructor(scope, specs) {
@@ -195,6 +203,7 @@ window.__ModuleLoader__.load({
 					// Returns the settlement promise so a caller can await a save;
 					// the slot component ignores the return value.
 					save: () => this.save(),
+					retryLatest: () => this.retryLatest(),
 					discard: () => {
 						if (this.staged.size === 0 && !this.failed) return
 						this.staged.clear()
@@ -205,6 +214,12 @@ window.__ModuleLoader__.load({
 				}
 			}
 
+			async retryLatest() {
+				if (this.saving) return
+				this.baseline = this.scope.getSnapshot()
+				await this.save()
+			}
+
 			async save() {
 				const plan = this.plan()
 				if (
@@ -213,6 +228,11 @@ window.__ModuleLoader__.load({
 					!this.scope.getSnapshot().writable ||
 					plan.some((item) => item.op === undefined)
 				) return
+				const submitted = new Map()
+				for (const item of plan) {
+					const entry = this.staged.get(item.field)
+					if (entry !== undefined) submitted.set(item.field, { text: entry.text, clear: entry.clear })
+				}
 				this.saving = true
 				this.failed = false
 				this.publish()
@@ -223,8 +243,13 @@ window.__ModuleLoader__.load({
 						this.failed = true
 						return
 					}
-					this.staged.clear()
-					this.baseline = undefined
+					for (const [field, prev] of submitted) {
+						const current = this.staged.get(field)
+						if (current !== undefined && current.text === prev.text && current.clear === prev.clear) {
+							this.staged.delete(field)
+						}
+					}
+					this.baseline = this.staged.size > 0 ? this.scope.getSnapshot() : undefined
 					this.failed = false
 				} catch (_error) {
 					this.failed = true
@@ -249,14 +274,34 @@ window.__ModuleLoader__.load({
 					}
 					if (staged.text === spec.format(this.sectionValue(field))) continue
 					const write = spec.parse(staged.text)
-					if (write === undefined) plan.push({ field })
-					else if (write.kind === 'clear') plan.push({ field, op: { op: 'unset', path: [field] } })
-					else plan.push({ field, op: { op: 'set', path: [field], value: write.value } })
+					if (write === undefined) {
+						plan.push({ field })
+					} else if (write.kind === 'clear') {
+						const baseFormatted = spec.format(this.baseValue(field))
+						if (baseFormatted !== '') {
+							plan.push({ field, op: { op: 'set', path: [field], value: '' } })
+						} else if (this.stored(field)) {
+							plan.push({ field, op: { op: 'unset', path: [field] } })
+						}
+					} else {
+						plan.push({ field, op: { op: 'set', path: [field], value: write.value } })
+					}
 				}
 				return plan
 			}
 
 			stage(field, edit) {
+				const spec = this.spec(field)
+				const isNoop = edit.clear
+					? !this.stored(field)
+					: edit.text === spec.format(this.sectionValue(field))
+				if (isNoop) {
+					this.staged.delete(field)
+					if (this.staged.size === 0 && !this.saving) this.baseline = undefined
+					this.failed = false
+					this.publish()
+					return
+				}
 				this.baseline ??= this.scope.getSnapshot()
 				this.staged.set(field, edit)
 				this.failed = false
@@ -326,6 +371,9 @@ window.__ModuleLoader__.load({
 .ssh-key-guard-save { appearance: none; border: 1px solid transparent; border-radius: 12px; padding: 5px 14px; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-3); }
 .ssh-key-guard-save:disabled { opacity: 0.4; cursor: default; }
 .ssh-key-guard-save:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.ssh-key-guard-retry { appearance: none; border: 1px solid var(--dsw-alias-border-l4); border-radius: 12px; padding: 5px 12px; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
+.ssh-key-guard-retry:disabled { opacity: 0.4; cursor: default; }
+.ssh-key-guard-retry:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
 `
 
 		/**
@@ -348,7 +396,7 @@ window.__ModuleLoader__.load({
 					h('p', { key: 'unavailable', className: 'ssh-key-guard-unavailable', role: 'status' }, t('unavailable')),
 				)
 			} else {
-				const disabled = state.writable !== true
+				const disabled = state.writable !== true || state.saving === true
 				const selected = commandSet(state.allowedCommands.text)
 				const flag = state.forceConfigPath
 				const flagMessage = flag.invalid ? t('invalidFlag') : t('flagHint')
@@ -451,6 +499,18 @@ window.__ModuleLoader__.load({
 						{ key: 'footer', className: 'ssh-key-guard-footer' },
 						state.failed
 							? h('p', { className: 'ssh-key-guard-failed', role: 'alert' }, t('saveFailed'))
+							: null,
+						state.failed && typeof props.retryLatest === 'function'
+							? h(
+								'button',
+								{
+									type: 'button',
+									className: 'ssh-key-guard-retry',
+									disabled: blocked,
+									onClick: props.retryLatest,
+								},
+								t('retryLatest'),
+							)
 							: null,
 						h(
 							'button',
