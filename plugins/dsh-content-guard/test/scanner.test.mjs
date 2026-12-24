@@ -218,7 +218,7 @@ test('compilePlan() 默认（standard）规则集合与 settings 默认值', () 
   assert.equal(settings.scanToolCallArguments, false);
   assert.equal(settings.scanFileContents, true);
   assert.equal(settings.maxFileScanBytes, 65536);
-  assert.equal(settings.skipAuxiliaryCalls, true);
+  assert.equal(settings.skipAuxiliaryCalls, false);
   assert.equal(settings.failClosedOnError, true);
   assert.equal(settings.locale, 'zh');
   assert.deepEqual(settings.disabledRules, []);

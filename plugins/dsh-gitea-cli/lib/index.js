@@ -308,7 +308,7 @@ export function renderSkill(template, { binaryPath = GT_BINARY, shimDir = GT_SHI
 }
 
 export function apply(ctx) {
-	ctx.effect(() => registerAgentSkill(ctx), 'gitea-cli: official gt skill')
+	ctx.effect(() => registerAgentSkill(ctx, { asyncHash: true }), 'gitea-cli: official gt skill')
 }
 
 export function registerAgentSkill(ctx, options = {}) {
@@ -319,12 +319,37 @@ export function registerAgentSkill(ctx, options = {}) {
 		skillPath = SKILL_PATH,
 		skillDir = dirname(skillPath),
 		preamblePath = PREAMBLE_PATH,
+		asyncHash = false,
 	} = options ?? {}
-	const validation = validateGtBinary({ binaryPath, versionInfoPath })
-	if (!validation.ok) {
-		warn(ctx, `gitea-cli: 内置 gt 校验失败，跳过注册官方 ${SKILL_NAME} skill：${validation.message}`)
-		return () => {}
+
+	let version
+	let needsAsyncHash = false
+	if (asyncHash) {
+		const pre = preflightBinary({ binaryPath, versionInfoPath })
+		if (!pre.ok) {
+			warn(ctx, `gitea-cli: 内置 gt 校验失败，跳过注册官方 ${SKILL_NAME} skill：${pre.message}`)
+			return () => {}
+		}
+		version = pre.info.version
+		const cachedHash = getCachedSha256(binaryPath, pre.stats)
+		if (cachedHash !== null) {
+			const checked = verifyHashResult({ binaryPath, versionInfoPath, info: pre.info, sha256: cachedHash, hashCached: true })
+			if (!checked.ok) {
+				warn(ctx, `gitea-cli: 内置 gt 校验失败，跳过注册官方 ${SKILL_NAME} skill：${checked.message}`)
+				return () => {}
+			}
+		} else {
+			needsAsyncHash = true
+		}
+	} else {
+		const validation = validateGtBinary({ binaryPath, versionInfoPath })
+		if (!validation.ok) {
+			warn(ctx, `gitea-cli: 内置 gt 校验失败，跳过注册官方 ${SKILL_NAME} skill：${validation.message}`)
+			return () => {}
+		}
+		version = validation.info.version
 	}
+
 	let raw
 	try {
 		raw = readFileSync(skillPath, 'utf8')
@@ -351,8 +376,8 @@ export function registerAgentSkill(ctx, options = {}) {
 	const instruction =
 		preamble.trim() === ''
 			? parsed.body.trimStart()
-			: `${renderSkill(preamble, { binaryPath, shimDir, version: validation.info.version }).trimEnd()}\n\n${parsed.body.trimStart()}`
-	return ctx.skills.register({
+			: `${renderSkill(preamble, { binaryPath, shimDir, version }).trimEnd()}\n\n${parsed.body.trimStart()}`
+	const disposeSkill = ctx.skills.register({
 		name: SKILL_NAME,
 		description,
 		content: instruction,
@@ -360,6 +385,26 @@ export function registerAgentSkill(ctx, options = {}) {
 		path: skillPath,
 		resourceBase: { kind: 'directory', path: skillDir },
 	})
+	if (!needsAsyncHash) return disposeSkill
+
+	let disposed = false
+	const cleanup = () => {
+		if (disposed) return
+		disposed = true
+		disposeSkill?.()
+	}
+	validateGtBinaryAsync({ binaryPath, versionInfoPath })
+		.then((result) => {
+			if (disposed || result.ok) return
+			warn(ctx, `gitea-cli: 异步 SHA-256 校验失败，已自动卸载 ${SKILL_NAME} skill：${result.message}`)
+			cleanup()
+		})
+		.catch((error) => {
+			if (disposed) return
+			warn(ctx, `gitea-cli: 异步 SHA-256 校验异常，已自动卸载 ${SKILL_NAME} skill`, error)
+			cleanup()
+		})
+	return cleanup
 }
 
 function warn(ctx, message, error) {

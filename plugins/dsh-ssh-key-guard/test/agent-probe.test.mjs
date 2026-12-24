@@ -157,3 +157,133 @@ test('inspectSshConfig：引号感知 # 注释、Match host、IdentityAgent 与�
 		rmSync(dir, { recursive: true, force: true })
 	}
 })
+
+test('Review #4: updateLink 失败时 status 为 error，绝不误报 ready', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-err-'))
+	const activeSock = join(dir, 'active.sock')
+	const server = await startMockAgent(activeSock, 1)
+	try {
+		const mgr = createAgentLinkManager({
+			linkPath: join(dir, 'runtime', 'agent.sock'),
+			discover: () => [activeSock],
+			updateLink: () => {
+				throw new Error('ENOSPC: no space left on device')
+			},
+		})
+		const snap = await mgr.refresh()
+		assert.equal(snap.status, 'error')
+		assert.equal(snap.target, null)
+		assert.equal(snap.keyCount, 0)
+		assert.match(snap.error, /ENOSPC/)
+		mgr.dispose()
+	} finally {
+		await closeServer(server)
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('Review #5: inspectSshConfig 按 Host/Match 作用域判定 IdentityAgent 一致性', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-ssh-scope-'))
+	const mixedCfg = join(dir, 'mixed')
+	writeFileSync(
+		mixedCfg,
+		[
+			'Host a',
+			'  IdentityAgent /tmp/a.sock',
+			'Host b',
+			'  IdentityAgent none',
+		].join('\n'),
+	)
+	const noneFirstCfg = join(dir, 'none-first')
+	writeFileSync(
+		noneFirstCfg,
+		[
+			'Host a',
+			'  IdentityAgent none',
+			'Host b',
+			'  IdentityAgent /tmp/b.sock',
+		].join('\n'),
+	)
+	const wildcardCfg = join(dir, 'wildcard')
+	writeFileSync(
+		wildcardCfg,
+		[
+			'Host *',
+			'  IdentityAgent /run/user/1000/dsh-ssh-agent.sock',
+			'Host srv-a',
+			'  HostName 10.0.0.1',
+		].join('\n'),
+	)
+	const overrideCfg = join(dir, 'override')
+	writeFileSync(
+		overrideCfg,
+		[
+			'Host *',
+			'  IdentityAgent /run/user/1000/dsh-ssh-agent.sock',
+			'Host no-agent',
+			'  IdentityAgent none',
+		].join('\n'),
+	)
+	try {
+		assert.equal(inspectSshConfig(mixedCfg).hasIdentityAgent, false, 'Host a/b 混用 socket 与 none 不应视为全局托管')
+		assert.equal(inspectSshConfig(noneFirstCfg).hasIdentityAgent, false, '局部 none + 局部 socket 不应视为全局托管')
+		assert.equal(inspectSshConfig(wildcardCfg).hasIdentityAgent, true, 'Host * 无局部冲突时应视为全局托管')
+		assert.equal(inspectSshConfig(wildcardCfg).identityAgent, '/run/user/1000/dsh-ssh-agent.sock')
+		assert.equal(inspectSshConfig(overrideCfg).hasIdentityAgent, false, '局部覆盖为 none 时不应视为全局托管')
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('Review #6 & #7: 收紧 0755 目录为 0700、拒绝覆盖普通文件、dispose 安全清理、粘滞优先', async () => {
+	const { chmodSync, existsSync, mkdirSync, statSync, symlinkSync } = await import('node:fs')
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-sec-'))
+	const runtimeDir = join(dir, 'runtime')
+	mkdirSync(runtimeDir, { mode: 0o755 })
+	chmodSync(runtimeDir, 0o755)
+	const sockA = join(dir, 'a.sock')
+	const sockB = join(dir, 'b.sock')
+	const sA = await startMockAgent(sockA, 1)
+	const sB = await startMockAgent(sockB, 2)
+	const linkPath = join(runtimeDir, 'agent.sock')
+	try {
+		updateAgentSymlinkAtomic(sockA, linkPath)
+		assert.equal(statSync(runtimeDir).mode & 0o777, 0o700, '应将已存在的宽松目录收紧为 0700')
+
+		// 拒绝覆盖普通文件
+		const regularPath = join(runtimeDir, 'regular.sock')
+		writeFileSync(regularPath, 'not a symlink')
+		assert.throws(() => updateAgentSymlinkAtomic(sockA, regularPath), /拒绝覆盖非软链对象/)
+
+		// dispose() 仅清理插件自己创建且目标未变的软链
+		const mgr = createAgentLinkManager({
+			linkPath,
+			discover: () => [sockA, sockB],
+		})
+		const snap1 = await mgr.refresh()
+		assert.equal(snap1.target, sockA)
+		assert.equal(snap1.candidateCount, 2)
+		// 即使发现顺序反转，粘滞偏好仍保留上次成功的 sockA
+		const mgrSticky = createAgentLinkManager({
+			linkPath: join(runtimeDir, 'sticky.sock'),
+			discover: () => order,
+		})
+		let order = [sockA, sockB]
+		assert.equal((await mgrSticky.refresh()).target, sockA)
+		order = [sockB, sockA]
+		assert.equal((await mgrSticky.refresh()).target, sockA, '应优先复用上次成功的 socket')
+
+		mgr.dispose()
+		assert.equal(existsSync(linkPath), false, 'dispose() 应清理插件创建的软链')
+
+		// 若外部已改写软链目标，dispose() 不得误删
+		const extLink = join(runtimeDir, 'sticky.sock')
+		rmSync(extLink, { force: true })
+		symlinkSync(sockB, extLink)
+		mgrSticky.dispose()
+		assert.equal(readlinkSync(extLink), sockB, '外部改写后的软链不应被 dispose() 误删')
+	} finally {
+		await Promise.all([closeServer(sA), closeServer(sB)])
+		rmSync(dir, { recursive: true, force: true })
+	}
+})

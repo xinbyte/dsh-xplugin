@@ -1,7 +1,16 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import {
+	chmodSync,
+	closeSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	unlinkSync,
+	writeSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,21 +19,68 @@ const SHIM_DIR = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_REAL_BIN = resolve(SHIM_DIR, '..', 'bin', 'gt')
 const REAL_BIN = process.env.DSH_GT_REAL_BIN || DEFAULT_REAL_BIN
 
+// 对照 `gt help environment` 完整收录全局带值参数
 const GLOBAL_VALUE_FLAGS = new Set([
 	'-R',
 	'--repo',
 	'--host',
 	'--hostname',
+	'--user',
+	'--cwd',
+	'--sudo',
+	'--remote',
+	'--json',
+	'-q',
+	'--jq',
+	'--csv',
+	'--template',
 	'--config',
 	'-C',
 	'--token',
-	'--remote',
-	'--jq',
-	'--template',
 	'-L',
 	'--limit',
 	'--page',
-	'--json',
+])
+
+// 常见子命令带值参数，避免参数值（如 `--body -w`）被误判为交互 flag
+const COMMAND_VALUE_FLAGS = new Set([
+	'-b',
+	'--body',
+	'-F',
+	'--body-file',
+	'-t',
+	'--title',
+	'-m',
+	'--message',
+	'-f',
+	'--field',
+	'-H',
+	'--header',
+	'-X',
+	'--method',
+	'-d',
+	'--data',
+	'-l',
+	'--label',
+	'-a',
+	'--assignee',
+	'-B',
+	'--base',
+	'--head',
+	'-o',
+	'--output',
+	'--comment',
+	'--name',
+	'--tag',
+	'--target',
+	'--notes',
+	'--notes-file',
+	'--search',
+	'--state',
+	'--sort',
+	'--order',
+	'--input',
+	'--file',
 ])
 
 const OFFLOAD_COMMANDS = new Set([
@@ -39,6 +95,9 @@ const DEFAULT_MAX_TEXT_BYTES = 32 * 1024
 const DEFAULT_MAX_JSON_BYTES = 256 * 1024
 const HEAD_LINES = 40
 const TAIL_LINES = 80
+const MAX_TRACKED_LINE_CHARS = 64 * 1024
+const SPOOL_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const SPOOL_MAX_FILES = 32
 
 function extractPolicyInfo(rawArgs) {
 	const positionals = []
@@ -57,20 +116,30 @@ function extractPolicyInfo(rawArgs) {
 			rawFull = true
 			continue
 		}
-		if (arg === '--editor' || arg === '--web' || arg === '-w') {
-			hasInteractiveFlag = true
-		}
-		if (arg === '--json' || arg.startsWith('--json=') || arg === '--jq' || arg.startsWith('--jq=')) {
-			hasJsonOrJq = true
-		}
-		forwardedArgs.push(arg)
-		if (arg.startsWith('-')) {
-			if (!arg.includes('=') && GLOBAL_VALUE_FLAGS.has(arg) && i + 1 < rawArgs.length) {
+		const eqIdx = arg.indexOf('=')
+		const flagName = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg
+		const isFlag = arg.startsWith('-') && arg !== '-'
+
+		if (isFlag) {
+			if (flagName === '--editor' || flagName === '--web' || flagName === '-w' || flagName === '--interactive') {
+				hasInteractiveFlag = true
+			}
+			if (
+				flagName === '--json' ||
+				flagName === '--jq' ||
+				flagName === '-q' ||
+				(arg.startsWith('-q') && arg.length > 2)
+			) {
+				hasJsonOrJq = true
+			}
+			forwardedArgs.push(arg)
+			if (eqIdx < 0 && (GLOBAL_VALUE_FLAGS.has(arg) || COMMAND_VALUE_FLAGS.has(arg)) && i + 1 < rawArgs.length) {
 				i += 1
 				forwardedArgs.push(rawArgs[i])
 			}
 			continue
 		}
+		forwardedArgs.push(arg)
 		positionals.push(arg)
 	}
 
@@ -88,17 +157,103 @@ function parseMaxBytes(envVal, fallback) {
 	return parsed
 }
 
-function spoolOutput(buffer) {
-	const dir = tmpdir()
-	try {
-		mkdirSync(dir, { recursive: true })
-	} catch {
-		// ignore if tmpdir already exists
+function ensureSpoolDir() {
+	const uid = typeof process.getuid === 'function' ? process.getuid() : null
+	const ownerTag = uid !== null ? String(uid) : 'user'
+	const dir = join(tmpdir(), `dsh-gt-spool-${ownerTag}`)
+	mkdirSync(dir, { recursive: true, mode: 0o700 })
+	let st = lstatSync(dir)
+	if (!st.isDirectory() || st.isSymbolicLink()) {
+		throw new Error(`dsh-gitea-cli shim: spool 目录非法（${dir}）`)
 	}
+	if (uid !== null && st.uid !== uid) {
+		throw new Error(`dsh-gitea-cli shim: spool 目录属主不匹配（${dir}）`)
+	}
+	if ((st.mode & 0o077) !== 0) {
+		chmodSync(dir, 0o700)
+		st = lstatSync(dir)
+		if ((st.mode & 0o077) !== 0) {
+			throw new Error(`dsh-gitea-cli shim: 无法将 spool 目录权限收紧为 0700（${dir}）`)
+		}
+	}
+	return dir
+}
+
+function pruneSpoolDir(dir) {
+	try {
+		const now = Date.now()
+		const entries = []
+		for (const name of readdirSync(dir)) {
+			if (!name.startsWith('dsh-gt-output-') || !name.endsWith('.log')) continue
+			const full = join(dir, name)
+			try {
+				const st = lstatSync(full)
+				if (!st.isFile() || st.isSymbolicLink()) continue
+				if (now - st.mtimeMs > SPOOL_MAX_AGE_MS) {
+					unlinkSync(full)
+					continue
+				}
+				entries.push({ full, mtimeMs: st.mtimeMs })
+			} catch {
+				// ignore transient file races
+			}
+		}
+		if (entries.length >= SPOOL_MAX_FILES) {
+			entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+			const removeCount = entries.length - SPOOL_MAX_FILES + 1
+			for (let i = 0; i < removeCount; i += 1) {
+				try {
+					unlinkSync(entries[i].full)
+				} catch {
+					// ignore cleanup errors
+				}
+			}
+		}
+	} catch {
+		// best-effort pruning only
+	}
+}
+
+function openSpoolFile() {
+	const dir = ensureSpoolDir()
+	pruneSpoolDir(dir)
 	const fileName = `dsh-gt-output-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.log`
 	const filePath = join(dir, fileName)
-	writeFileSync(filePath, buffer, { mode: 0o600 })
-	return filePath
+	const fd = openSync(filePath, 'wx', 0o600)
+	return { filePath, fd }
+}
+
+function createLinePreviewTracker() {
+	const headLines = []
+	const tailLines = []
+	let totalLines = 0
+	let remainder = ''
+
+	const pushLine = (line) => {
+		totalLines += 1
+		if (headLines.length < HEAD_LINES) headLines.push(line)
+		tailLines.push(line)
+		if (tailLines.length > TAIL_LINES) tailLines.shift()
+	}
+
+	return {
+		pushBuffer(buf) {
+			const text = remainder + buf.toString('utf8')
+			const parts = text.split(/\r?\n/)
+			remainder = parts.pop() ?? ''
+			if (remainder.length > MAX_TRACKED_LINE_CHARS) {
+				remainder = remainder.slice(-MAX_TRACKED_LINE_CHARS)
+			}
+			for (const line of parts) pushLine(line)
+		},
+		finalize() {
+			if (remainder.length > 0) {
+				pushLine(remainder)
+				remainder = ''
+			}
+			return { headLines, tailLines, totalLines }
+		},
+	}
 }
 
 function main() {
@@ -115,7 +270,7 @@ function main() {
 	// 2) 阻止交互式编辑器 / 浏览器弹窗卡死
 	if (info.hasInteractiveFlag && process.env.DSH_GT_ALLOW_INTERACTIVE !== '1') {
 		process.stderr.write(
-			'dsh-gitea-cli shim: 已阻止 `--editor` / `--web` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
+			'dsh-gitea-cli shim: 已阻止 `--editor` / `--web` / `--interactive` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
 		)
 		process.exit(2)
 	}
@@ -152,56 +307,113 @@ function main() {
 	}
 
 	const child = spawn(REAL_BIN, info.forwardedArgs, { stdio: ['inherit', 'pipe', 'inherit'], env })
-	const chunks = []
+	let chunks = []
 	let totalBytes = 0
+	let spool = null
+	const preview = info.hasJsonOrJq ? null : createLinePreviewTracker()
+	let spoolError = null
+
+	const ensureStreaming = () => {
+		if (spool !== null || spoolError !== null) return
+		try {
+			spool = openSpoolFile()
+			for (const prev of chunks) {
+				writeSync(spool.fd, prev)
+				preview?.pushBuffer(prev)
+			}
+			chunks = []
+		} catch (error) {
+			spoolError = error
+			if (spool !== null) {
+				try {
+					closeSync(spool.fd)
+				} catch {
+					// ignore
+				}
+				spool = null
+			}
+		}
+	}
+
 	child.stdout.on('data', (chunk) => {
-		chunks.push(chunk)
 		totalBytes += chunk.byteLength
+		if (spool !== null) {
+			try {
+				writeSync(spool.fd, chunk)
+				preview?.pushBuffer(chunk)
+			} catch (error) {
+				spoolError = error
+			}
+			return
+		}
+		chunks.push(chunk)
+		if (totalBytes > maxBytes && spoolError === null) {
+			ensureStreaming()
+		}
 	})
 	child.on('error', (error) => {
+		if (spool !== null) {
+			try {
+				closeSync(spool.fd)
+			} catch {
+				// ignore
+			}
+		}
 		process.stderr.write(`dsh-gitea-cli shim: 无法启动 ${REAL_BIN}: ${error.message}\n`)
 		process.exit(1)
 	})
 	child.on('close', (code, signal) => {
-		const full = Buffer.concat(chunks, totalBytes)
-		if (totalBytes <= maxBytes) {
-			process.stdout.write(full, () => {
+		const finish = (output) => {
+			process.stdout.write(output, () => {
 				if (signal) process.kill(process.pid, signal)
 				process.exit(code ?? 0)
 			})
+		}
+
+		if (spool === null) {
+			const full = Buffer.concat(chunks, totalBytes)
+			if (spoolError !== null) {
+				process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），直接输出原始结果。\n`)
+			}
+			finish(full)
 			return
 		}
-		const savedPath = spoolOutput(full)
+
+		try {
+			closeSync(spool.fd)
+		} catch {
+			// ignore close errors
+		}
+		const savedPath = spool.filePath
+		if (spoolError !== null) {
+			process.stderr.write(`dsh-gitea-cli shim: 写入落盘文件异常（${spoolError.message}），文件路径：${savedPath}\n`)
+		}
+
 		if (info.hasJsonOrJq) {
 			// 绝不从中间截断 JSON/jq 输出导致解析损坏
-			const notice = [
-				`[dsh-gitea-cli] JSON 输出共 ${totalBytes} 字节（超过上限 ${maxBytes} 字节），为避免截断破坏 JSON 结构，完整结果已保存至：`,
-				savedPath,
-				`请使用 jq / python / --raw-full 读取或缩小 --json 字段范围。`,
-				'',
-			].join('\n')
-			process.stdout.write(notice, () => {
-				if (signal) process.kill(process.pid, signal)
-				process.exit(code ?? 0)
-			})
+			finish(
+				[
+					`[dsh-gitea-cli] JSON 输出共 ${totalBytes} 字节（超过上限 ${maxBytes} 字节），为避免截断破坏 JSON 结构，完整结果已保存至：`,
+					savedPath,
+					`请使用 jq / python / --raw-full 读取或缩小 --json 字段范围。`,
+					'',
+				].join('\n'),
+			)
 			return
 		}
-		const lines = full.toString('utf8').split(/\r?\n/)
-		const head = lines.slice(0, HEAD_LINES).join('\n')
-		const tail = lines.slice(-TAIL_LINES).join('\n')
-		const omitted = Math.max(0, lines.length - HEAD_LINES - TAIL_LINES)
-		const output = [
-			head,
-			'',
-			`... [dsh-gitea-cli] 已截断 ${omitted} 行（总计 ${lines.length} 行 / ${totalBytes} 字节），完整输出已保存至（0600）：${savedPath}（如需完整 stdout 可加 --raw-full） ...`,
-			'',
-			tail,
-			'',
-		].join('\n')
-		process.stdout.write(output, () => {
-			if (signal) process.kill(process.pid, signal)
-			process.exit(code ?? 0)
-		})
+
+		const { headLines, tailLines, totalLines } = preview.finalize()
+		const omitted = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
+		finish(
+			[
+				headLines.join('\n'),
+				'',
+				`... [dsh-gitea-cli] 已截断 ${omitted} 行（总计 ${totalLines} 行 / ${totalBytes} 字节），完整输出已保存至（0600）：${savedPath}（如需完整 stdout 可加 --raw-full） ...`,
+				'',
+				tailLines.join('\n'),
+				'',
+			].join('\n'),
+		)
 	})
 }
 

@@ -471,29 +471,49 @@ try {
 	assert.equal(shimVer.status, 0)
 	assert.ok(shimVer.stdout.includes(`gt version ${info.version}`))
 
-	// 2) 硬禁 gt auth token（含前置全局参数 -R）
+	// 2) 硬禁 gt auth token（含前置全局参数 -R / --user / --cwd / --sudo / --csv / -q）
 	const blockedTok1 = runShim(['auth', 'token'])
 	assert.equal(blockedTok1.status, 4, 'gt auth token 应被 shim 硬禁 (exit 4)')
-	const blockedTok2 = runShim(['-R', 'owner/repo', 'auth', 'token'])
-	assert.equal(blockedTok2.status, 4, '前置 -R 的 gt auth token 也必须被拦截 (exit 4)')
+	for (const bypassArgs of [
+		['-R', 'owner/repo', 'auth', 'token'],
+		['--user', 'deepseek', 'auth', 'token'],
+		['--cwd', '/tmp', 'auth', 'token'],
+		['--sudo', 'root', 'auth', 'token'],
+		['--csv', 'id,title', 'auth', 'token'],
+		['-q', '.', 'auth', 'token'],
+		['-q.', 'auth', 'token'],
+	]) {
+		assert.equal(
+			runShim(bypassArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			4,
+			`${bypassArgs.join(' ')} 必须被 shim 硬禁 (exit 4)`,
+		)
+	}
 
-	// 3) 阻止 --editor / --web
+	// 3) 阻止 --editor / --web / -w / --interactive，但不得误判 `--body -w`
 	assert.equal(runShim(['issue', 'create', '--editor']).status, 2)
 	assert.equal(runShim(['pr', 'view', '--web']).status, 2)
+	assert.equal(runShim(['pr', 'view', '-w']).status, 2)
+	assert.equal(runShim(['issue', 'create', '--interactive']).status, 2)
+	const bodyDashW = runShim(['issue', 'create', '--body', '-w'], { DSH_GT_REAL_BIN: '/bin/echo' })
+	assert.equal(bodyDashW.status, 0, '`--body -w` 的值位不应被误判为交互参数 -w')
+	assert.ok(bodyDashW.stdout.includes('--body -w'))
 
-	// 4) 仅拦截不可逆删除，显式 DSH_GT_ALLOW_DELETE=1 可放行
+	// 4) 仅拦截不可逆删除（含前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
 	const mockGt = writeTemp(
 		'mock-gt.sh',
-		'#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "logs" ]; then\n  i=1; while [ $i -le 200 ]; do echo "log line $i payload-0123456789abcdef"; i=$((i+1)); done\n  exit 7\nfi\nif [ "$1" = "api" ]; then\n  printf \'{"items":[\'; i=1; while [ $i -le 120 ]; do [ $i -gt 1 ] && printf ","; printf \'"item-%s"\' "$i"; i=$((i+1)); done; printf \']}\'\n  exit 0\nfi\necho "mock-ok:$*"\n',
+		'#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "logs" ]; then\n  i=1; while [ $i -le 200 ]; do echo "log line $i payload-0123456789abcdef"; i=$((i+1)); done\n  exit 7\nfi\nif [ "$1" = "api" ] || [ "$3" = "api" ]; then\n  printf \'{"items":[\'; i=1; while [ $i -le 120 ]; do [ $i -gt 1 ] && printf ","; printf \'"item-%s"\' "$i"; i=$((i+1)); done; printf \']}\'\n  exit 0\nfi\necho "mock-ok:$*"\n',
 		0o755,
 	)
 	assert.equal(runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	assert.equal(runShim(['release', 'delete', 'v1'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--cwd', '/tmp', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--sudo', 'root', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
 	const allowedDel = runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_ALLOW_DELETE: '1' })
 	assert.equal(allowedDel.status, 0)
 	assert.ok(allowedDel.stdout.includes('mock-ok:repo delete a/b'))
 
-	// 5) 非 JSON 大输出自动落盘 (0600) + 首尾摘要 + 保留退出码
+	// 5) 非 JSON 大输出流式落盘至 0700 专用目录 + 0600 文件 + 首尾摘要 + 保留退出码
 	const offloaded = runShim(['run', 'logs', '1'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
 	assert.equal(offloaded.status, 7, 'shim 必须保留上游退出码')
 	assert.ok(offloaded.stdout.includes('log line 1 '))
@@ -503,13 +523,15 @@ try {
 	assert.ok(savedMatch, '应输出完整日志落盘路径')
 	const savedLogPath = savedMatch[1]
 	try {
+		assert.ok(savedLogPath.includes('dsh-gt-spool-'), '应落盘到专用 dsh-gt-spool-* 目录')
+		assert.equal(statSync(dirname(savedLogPath)).mode & 0o777, 0o700, 'spool 目录权限应为 0700')
 		assert.equal(statSync(savedLogPath).mode & 0o777, 0o600, '落盘日志权限应为 0600')
 		assert.ok(readFileSync(savedLogPath, 'utf8').includes('log line 100 '))
 	} finally {
 		rmSync(savedLogPath, { force: true })
 	}
 
-	// 6) --json 输出绝不从中间截断破坏 JSON 结构
+	// 6) --json / -q 输出绝不从中间截断破坏 JSON 结构
 	const rawJson = runShim(['api', 'repos/a/b', '--json', 'items'], {
 		DSH_GT_REAL_BIN: mockGt,
 		DSH_GT_MAX_JSON_BYTES: '1024',
@@ -525,10 +547,39 @@ try {
 		rmSync(jsonPath, { force: true })
 	}
 
+	const rawJqShort = runShim(['-q', '.', 'api', 'repos/a/b'], {
+		DSH_GT_REAL_BIN: mockGt,
+		DSH_GT_MAX_JSON_BYTES: '1024',
+	})
+	assert.equal(rawJqShort.status, 0)
+	assert.ok(rawJqShort.stdout.includes('为避免截断破坏 JSON 结构'), '-q 短参数应按 JSON 模式保护')
+	const jqPath = rawJqShort.stdout.split('\n').find((line) => line.startsWith('/'))
+	assert.ok(jqPath)
+	rmSync(jqPath, { force: true })
+
 	// 7) --raw-full 关闭落盘并被剥离不透传给真实 gt
 	const fullOut = runShim(['run', 'logs', '1', '--raw-full'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
 	assert.equal(fullOut.status, 7)
 	assert.ok(fullOut.stdout.includes('log line 100 '))
+
+	// 8) asyncHash: 篡改二进制后异步校验自动卸载已注册 skill 并告警
+	let asyncDisposed = 0
+	const asyncWarnings = []
+	const asyncCtx = {
+		logger: { warn: (...args) => asyncWarnings.push(args.map(String).join(' ')) },
+		skills: { register: () => () => { asyncDisposed += 1 } },
+	}
+	const asyncBadInfo = writeVersionInfo('gt-async-bad.json', { sha256: '0'.repeat(64) })
+	registerAgentSkill(asyncCtx, {
+		binaryPath: validBinary,
+		versionInfoPath: asyncBadInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+		asyncHash: true,
+	})
+	await new Promise((resolve) => setTimeout(resolve, 60))
+	assert.equal(asyncDisposed, 1, 'asyncHash 校验失败时应自动调用 disposer 卸载 skill')
+	assert.ok(asyncWarnings.some((w) => w.includes('异步 SHA-256 校验失败')))
 } finally {
 	rmSync(tempRoot, { recursive: true, force: true })
 }

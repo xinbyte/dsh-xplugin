@@ -704,7 +704,7 @@ export const DEFAULT_SETTINGS = {
   scanToolCallArguments: false,
   scanFileContents: true,
   maxFileScanBytes: 65536,
-  skipAuxiliaryCalls: true,
+  skipAuxiliaryCalls: false,
   disabledDetectors: [],
   blockedStrings: [],
   blockedPatterns: [],
