@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SSH Key Guard">
+  <title>SSH Key Guard</title>
+  <desc>Shield protecting a stylized SSH key</desc>
+  <defs>
+    <linearGradient id="skg-shield-fill" x1="14" y1="6" x2="50" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2f9e6f"/>
+      <stop offset="1" stop-color="#134e4a"/>
+    </linearGradient>
+    <linearGradient id="skg-key-fill" x1="22" y1="18" x2="42" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f0fdf4"/>
+      <stop offset="1" stop-color="#a7f3d0"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 4.5 54 12.4V30c0 14-9.5 24.6-22 29.7C19.5 54.6 10 44 10 30V12.4L32 4.5Z" fill="url(#skg-shield-fill)"/>
+  <path d="M32 9.8 49.2 16.3V30c0 11.1-7.3 19.7-17.2 24.4C22.1 49.7 14.8 41.1 14.8 30V16.3L32 9.8Z" fill="none" stroke="#86efac" stroke-width="2" stroke-linejoin="round" opacity="0.88"/>
+  <circle cx="32" cy="24.5" r="7" fill="none" stroke="url(#skg-key-fill)" stroke-width="3.2"/>
+  <circle cx="32" cy="24.5" r="2" fill="#f0fdf4"/>
+  <path d="M32 31.5v13.5m0-5.5h4.5m-4.5 4h3.5" stroke="url(#skg-key-fill)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

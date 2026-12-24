@@ -3,11 +3,10 @@
 ```bash
 export PATH={{GT_BIN_DIR}}:$PATH
 export GITEA_CLI_NO_UPDATE_NOTIFIER=1
-gt --version
 ```
 
-`PATH` 设置只在当前 bash 调用中有效，每次调用都要重新执行。不要运行 `gt upgrade` 或用其它版本替换内置二进制；升级插件即可。不要打印或回显 token，不要运行 `gt auth token`。内置二进制仅支持 Linux x86_64。
+首次使用如需确认版本，可单独执行 `gt --version`（无需每次调用重复检查）。`PATH` 设置只在当前 bash 调用中有效，每次调用都要重新执行。不要运行 `gt upgrade` 或用其它版本替换内置二进制；升级插件即可。不要打印或回显 token，不要运行 `gt auth token`。内置二进制仅支持 Linux x86_64。
 
 ---
 
-以下为官方 gitea-cli `v2.1.0` 的 `gt` Skill 原文。
+以下为官方 gitea-cli `v{{GT_VERSION}}` 的 `gt` Skill 原文。

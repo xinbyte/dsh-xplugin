@@ -1,6 +1,6 @@
 {
   "name": "dsh-ssh-key-guard",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "向系统提示词注入 SSH 密钥安全规则，并注册扫描 ssh-agent socket 的 skill。",
   "keywords": [
     "dsh",
@@ -20,7 +20,8 @@
       "default": "./lib/client.js"
     },
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "scripts": {
     "test": "node test/verify.mjs && node test/client.test.mjs"
@@ -31,6 +32,7 @@
     "skills",
     "cordis.patch.yml",
     "locale/*.json",
+    "icon.svg",
     "README.md"
   ],
   "dsh": {
@@ -50,6 +52,14 @@
         "0.3.0-rc.2": "compatible",
         "0.3.0-rc.4": "compatible"
       }
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
     }
   },
   "engines": {

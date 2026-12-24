@@ -19,8 +19,13 @@ find_agent_sock() {
   socks=''
   add_sock() { [ -n "$1" ] && socks="$socks$1"$'\n'; }
 
+  # 0) 先检查当前环境变量 SSH_AUTH_SOCK（若有效且归属当前用户，直接优先探测）。
+  if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] && [ -O "$SSH_AUTH_SOCK" ]; then
+    add_sock "$SSH_AUTH_SOCK"
+  fi
+
   # 1) 正在运行的 ssh-agent：读 /proc/<pid>/comm 找进程，
-  #    再从 -a 参数或默认位置 /tmp/ssh-*/agent.<pid> 取 socket。
+  #    再从 -a 参数（兼容 `-a<sock>` 与 `-a <sock>`）或默认位置 /tmp/ssh-*/agent.<pid> 取 socket。
   for proc in /proc/[0-9]*; do
     [ -r "$proc/comm" ] || continue
     read -r comm < "$proc/comm" 2>/dev/null || continue
@@ -31,6 +36,9 @@ find_agent_sock() {
       prev=''
       while IFS= read -r -d '' arg; do
         if [ "$prev" = '-a' ]; then sock=$arg; break; fi
+        case "$arg" in
+          -a?*) sock=${arg#-a}; break ;;
+        esac
         prev=$arg
       done < "$proc/cmdline"
     fi
@@ -44,25 +52,41 @@ find_agent_sock() {
     add_sock "$sock"
   done
 
-  # 2) 兜底：常见 socket 目录（其它会话可能留下 agent socket）。
+  # 2) 兜底：常见 socket 目录（含 XDG_RUNTIME_DIR 与 OpenSSH 新版 ~/.ssh/agent/s.*）。
+  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    for s in "$XDG_RUNTIME_DIR/ssh-agent.socket" "$XDG_RUNTIME_DIR/openssh_agent"; do
+      [ -S "$s" ] && add_sock "$s"
+    done
+  fi
+  for s in "$HOME/.ssh/agent"/s.*; do
+    [ -S "$s" ] && add_sock "$s"
+  done
   for root in "${TMPDIR:-/tmp}" /tmp; do
     for s in "$root"/ssh-*/agent.*; do
       [ -S "$s" ] && add_sock "$s"
     done
   done
 
-  # 3) 去重后逐个探测：ssh-add -l 的输出必须丢弃，只看退出码。
+  # 3) 去重后逐个探测：仅探测当前用户拥有的 socket（-O）；
+  #    ssh-add -l 的输出必须丢弃，只看退出码，并用 timeout 2 防止卡死（无 timeout 命令时回退直接调用）。
   #    0 = 有可用身份；1 = agent 在但没有身份；其它 = 连不上。
-  candidates=$(printf '%s' "$socks" | awk 'NF && !seen[$0]++')
   chosen=''
   idle=''
-  for s in $candidates; do
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
     [ -S "$s" ] || continue
-    SSH_AUTH_SOCK=$s ssh-add -l >/dev/null 2>&1
+    [ -O "$s" ] || continue
+    if command -v timeout >/dev/null 2>&1; then
+      SSH_AUTH_SOCK=$s timeout 2 ssh-add -l >/dev/null 2>&1
+    else
+      SSH_AUTH_SOCK=$s ssh-add -l >/dev/null 2>&1
+    fi
     rc=$?
     if [ "$rc" -eq 0 ]; then chosen=$s; break; fi
     if [ "$rc" -eq 1 ] && [ -z "$idle" ]; then idle=$s; fi
-  done
+  done <<EOF
+$(printf '%s' "$socks" | awk 'NF && !seen[$0]++')
+EOF
 
   if [ -n "$chosen" ]; then
     printf '%s\n' "$chosen"

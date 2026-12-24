@@ -114,7 +114,7 @@ const FALSE_POSITIVE_CORPUS = [
 	'AWS 文档示例 AKIAIOSFODNN7EXAMPLE',
 	"const matchers = {\n  'uri-embedded-credentials': matchUriEmbeddedCredentials,\n  secret: getSecretValue,\n};",
 	'token = process.env[options.tokenEnv]',
-	'PWD=/data/dsh/home/dsh-set-workstation',
+	'PWD=/home/user/workspace',
 	"secret = request.headers['apikey']",
 	'const secret = get_secret_key()',
 	'token = $DB_TOKEN',
