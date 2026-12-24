@@ -44,6 +44,9 @@ window.__ModuleLoader__.load({
 			command_ssh: 'ssh（远程执行）',
 			command_scp: 'scp（复制文件）',
 			command_sftp: 'sftp（文件传输）',
+			hardeningSummary: '推荐的 ssh_config 原生加固片段（点击展开）',
+			hardeningHint: '添加到专用 ssh_config 顶部，配合 -F 使用，可由 OpenSSH 原生关闭转发与交互卡死：',
+			hardeningNote: '若配置了 IdentityAgent 指向固定软链，Agent 将直接无前缀连接（无需 SSH_AUTH_SOCK）。仅在使用 IdentityFile 时开启 IdentitiesOnly yes；纯 agent-only 请保持注释以免拒绝 agent 身份。',
 		}
 
 		const en = {
@@ -52,7 +55,7 @@ window.__ModuleLoader__.load({
 			commandsLabel: 'Allowed remote-access commands',
 			commandsHint: 'Keep at least one; the default is ssh and scp only.',
 			flagLabel: 'Allowed -F config path',
-			flagHint: 'Empty disables -F. A non-empty value must be an absolute path, e.g. /path/to/.ssh/config. When set, the injected rules remind the Agent to pass that -F path on every remote access and to load the ssh-agent-discovery skill first: it scans running ssh-agent processes and extracts a usable socket (SSH_AUTH_SOCK) instead of relying on the environment variable.',
+			flagHint: 'Empty disables -F. A non-empty value must be an absolute path, e.g. /path/to/.ssh/config. When set, the injected rules remind the Agent to pass that -F path on every remote access and use the plugin-maintained stable ssh-agent symlink (or IdentityAgent if configured).',
 			flagPlaceholder: 'Empty = -F disabled',
 			invalidFlag: 'Must be an absolute path using only /A-Za-z0-9._- without .. or control characters',
 			overridden: 'Overridden',
@@ -66,6 +69,9 @@ window.__ModuleLoader__.load({
 			command_ssh: 'ssh (remote shell)',
 			command_scp: 'scp (copy files)',
 			command_sftp: 'sftp (file transfer)',
+			hardeningSummary: 'Recommended native ssh_config hardening snippet',
+			hardeningHint: 'Place at the top of your dedicated ssh_config (used with -F) to disable forwarding and interactive hangs natively in OpenSSH:',
+			hardeningNote: 'Setting IdentityAgent to the stable symlink lets the Agent connect with no SSH_AUTH_SOCK prefix. Only enable IdentitiesOnly yes when paired with IdentityFile; leave it commented out for agent-only setups.',
 		}
 
 		function commandSet(text) {
@@ -374,6 +380,11 @@ window.__ModuleLoader__.load({
 .ssh-key-guard-retry { appearance: none; border: 1px solid var(--dsw-alias-border-l4); border-radius: 12px; padding: 5px 12px; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
 .ssh-key-guard-retry:disabled { opacity: 0.4; cursor: default; }
 .ssh-key-guard-retry:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.ssh-key-guard-details { margin-top: 8px; padding: 8px 10px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 10px; background: var(--dsw-alias-bg-module-platform); font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.ssh-key-guard-details > summary { cursor: pointer; font-weight: 500; color: var(--dsw-alias-label-primary); outline: none; }
+.ssh-key-guard-details > summary:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; border-radius: 4px; }
+.ssh-key-guard-pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; overflow-x: auto; white-space: pre; }
+.ssh-key-guard-note { margin: 4px 0 0; font-size: 11px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); }
 `
 
 		/**
@@ -492,6 +503,26 @@ window.__ModuleLoader__.load({
 								role: flag.invalid ? 'alert' : undefined,
 							},
 							flagMessage,
+						),
+						h(
+							'details',
+							{ className: 'ssh-key-guard-details' },
+							h('summary', null, t('hardeningSummary')),
+							h('p', { className: 'ssh-key-guard-note' }, t('hardeningHint')),
+							h(
+								'pre',
+								{ className: 'ssh-key-guard-pre' },
+								[
+									'Host *',
+									'  BatchMode yes',
+									'  # IdentitiesOnly yes   # 仅在配合 IdentityFile 时启用；纯 ssh-agent 模式请勿开启',
+									'  ForwardAgent no',
+									'  ClearAllForwardings yes',
+									'  PermitLocalCommand no',
+									'  # IdentityAgent /run/user/<uid>/dsh-ssh-key-guard/agent.sock',
+								].join('\n'),
+							),
+							h('p', { className: 'ssh-key-guard-note' }, t('hardeningNote')),
 						),
 					),
 					h(

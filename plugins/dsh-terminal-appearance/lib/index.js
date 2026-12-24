@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const ROUTE_PREFIX = '/dsh-terminal-appearance'
 
 const ASSETS = new Map([
-  ['/SymbolsNerdFontMono-Regular.ttf', { file: 'SymbolsNerdFontMono-Regular.ttf', type: 'font/ttf' }],
+  ['/SymbolsNerdFontMono-Regular.woff2', { file: 'SymbolsNerdFontMono-Regular.woff2', type: 'font/woff2' }],
 ])
 
 export const name = 'terminal-appearance'

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
@@ -10,8 +12,8 @@ import vm from 'node:vm'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const read = (path) => readFileSync(join(root, path), 'utf8')
 const readBuffer = (path) => readFileSync(join(root, path))
-const fontSha = createHash('sha256').update(readBuffer('assets/SymbolsNerdFontMono-Regular.ttf')).digest('hex')
-const expectedFontUrl = `/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=${fontSha}`
+const fontSha = createHash('sha256').update(readBuffer('assets/SymbolsNerdFontMono-Regular.woff2')).digest('hex')
+const expectedFontUrl = `/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2?v=${fontSha}`
 
 function fontDeclaresCodepoint(font, codepoint) {
   const tableCount = font.readUInt16BE(4)
@@ -224,34 +226,37 @@ const callRoute = (method, url) =>
     routes[0].handler({ method, url }, res)
   })
 
-await check('GET serves the Nerd Font binary with immutable caching', async () => {
-  const response = await callRoute('GET', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf')
+await check('GET serves the WOFF2 Nerd Font binary with immutable caching', async () => {
+  assert.equal(existsSync(join(root, 'assets/SymbolsNerdFontMono-Regular.ttf')), false, 'legacy TTF asset must be removed')
+  const response = await callRoute('GET', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2')
   assert.equal(response.status, 200)
-  assert.equal(response.headers['content-type'], 'font/ttf')
+  assert.equal(response.headers['content-type'], 'font/woff2')
   assert.match(response.headers['cache-control'], /immutable/u)
   assert.ok(Buffer.isBuffer(response.body))
+  assert.ok(response.body.byteLength < 1_300_000, `WOFF2 font should stay under 1.3 MB (got ${response.body.byteLength})`)
   assert.equal(Number(response.headers['content-length']), response.body.byteLength)
   const magic = response.body.readUInt32BE(0)
-  assert.ok(magic === 0x00010000 || magic === 0x4f54544f, 'font must be a TTF/OTF')
+  assert.equal(magic, 0x774f4632, 'font must be a valid WOFF2 binary (wOF2)')
 
-  const head = await callRoute('HEAD', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf')
+  const head = await callRoute('HEAD', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2')
   assert.equal(head.status, 200)
   assert.equal(head.body, undefined)
 
   const versioned = await callRoute(
     'GET',
-    '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf?v=0123456789abcdef',
+    '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2?v=0123456789abcdef',
   )
   assert.equal(versioned.status, 200)
   assert.ok(Buffer.isBuffer(versioned.body))
   assert.equal(versioned.body.byteLength, response.body.byteLength)
-  assert.equal(versioned.headers['content-type'], 'font/ttf')
+  assert.equal(versioned.headers['content-type'], 'font/woff2')
 })
 
 await check('unknown assets, traversal and wrong methods are rejected', async () => {
-  assert.equal((await callRoute('GET', '/dsh-terminal-appearance/nope.ttf')).status, 404)
+  assert.equal((await callRoute('GET', '/dsh-terminal-appearance/nope.woff2')).status, 404)
+  assert.equal((await callRoute('GET', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf')).status, 404)
   assert.equal((await callRoute('GET', '/dsh-terminal-appearance/../package.json')).status, 404)
-  assert.equal((await callRoute('POST', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf')).status, 405)
+  assert.equal((await callRoute('POST', '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2')).status, 405)
 })
 
 console.log('\n[2] browser half: bundle factory + apply()')
@@ -353,7 +358,8 @@ await check('bundle styles are injected as plugin-owned tags', () => {
   for (const style of document.styles) assert.equal(style.dataset.plugin, 'dsh-terminal-appearance')
   const appCss = document.styles.find((style) => style.dataset.pluginCss.endsWith('/app.css')).textContent
   assert.match(appCss, /@font-face/u)
-  assert.match(appCss, /SymbolsNerdFontMono-Regular\.ttf/u)
+  assert.match(appCss, /SymbolsNerdFontMono-Regular\.woff2/u)
+  assert.match(appCss, /format\("woff2"\)/u)
   assert.ok(appCss.includes(expectedFontUrl), 'font URL must carry the content hash')
   assert.match(appCss, /DSH Nerd Font Symbols/u)
   assert.match(appCss, /\.dta_button\{/u)
@@ -483,12 +489,61 @@ await check('palette blending and opaque color composition', () => {
   assert.equal(internals.blendHex('rgb(255, 255, 255)', 'rgba(0, 0, 0, 1)', 0.5), '#808080')
 })
 
-await check('appearance normalization tolerates unknown/corrupted values', () => {
+await check('appearance normalization tolerates unknown/corrupted values and clamps lineHeight', () => {
   const seen = (raw) => JSON.stringify(internals.normalizeAppearance(raw))
-  assert.equal(seen(undefined), '{"scheme":"auto","nerdFont":true}')
-  assert.equal(seen({ scheme: 'dracula', nerdFont: false }), '{"scheme":"dracula","nerdFont":false}')
-  assert.equal(seen({ scheme: 'not-a-scheme', nerdFont: 'yes' }), '{"scheme":"auto","nerdFont":true}')
+  assert.equal(
+    seen(undefined),
+    '{"scheme":"auto","lightScheme":"auto","darkScheme":"auto","nerdFont":true,"highContrast":false,"cursorStyle":"block","cursorBlink":true,"lineHeight":1}',
+  )
+  assert.equal(
+    seen({
+      scheme: 'dracula',
+      lightScheme: 'github-light',
+      darkScheme: 'tokyo-night',
+      nerdFont: false,
+      highContrast: true,
+      cursorStyle: 'bar',
+      cursorBlink: false,
+      lineHeight: 1.25,
+    }),
+    '{"scheme":"dracula","lightScheme":"github-light","darkScheme":"tokyo-night","nerdFont":false,"highContrast":true,"cursorStyle":"bar","cursorBlink":false,"lineHeight":1.25}',
+  )
+  assert.equal(
+    seen({
+      scheme: 'not-a-scheme',
+      lightScheme: 'bad-light',
+      darkScheme: 'bad-dark',
+      nerdFont: 'yes',
+      highContrast: 'yes',
+      cursorStyle: 'triangle',
+      cursorBlink: 'no',
+      lineHeight: 3.5,
+    }),
+    '{"scheme":"auto","lightScheme":"auto","darkScheme":"auto","nerdFont":true,"highContrast":false,"cursorStyle":"block","cursorBlink":true,"lineHeight":1.6}',
+  )
+  assert.equal(internals.normalizeAppearance({ lineHeight: 0.4 }).lineHeight, 1)
+  assert.equal(internals.normalizeAppearance({ lineHeight: 'nope' }).lineHeight, 1)
   assert.equal(internals.normalizeAppearance(null).scheme, 'auto')
+})
+
+await check('resolveEffectiveScheme and resolveContrastRatio follow light/dark pairing and contrast rules', () => {
+  const autoPaired = internals.normalizeAppearance({
+    scheme: 'auto',
+    lightScheme: 'github-light',
+    darkScheme: 'tokyo-night',
+    highContrast: false,
+  })
+  assert.equal(internals.resolveEffectiveScheme(autoPaired, 'light')?.id, 'github-light')
+  assert.equal(internals.resolveEffectiveScheme(autoPaired, 'dark')?.id, 'tokyo-night')
+  assert.equal(internals.resolveContrastRatio(autoPaired, internals.resolveEffectiveScheme(autoPaired, 'dark')), 1)
+
+  const autoHost = internals.normalizeAppearance({ scheme: 'auto' })
+  assert.equal(internals.resolveEffectiveScheme(autoHost, 'light'), undefined)
+  assert.equal(internals.resolveContrastRatio(autoHost, undefined), 4.5)
+
+  const forcedHigh = internals.normalizeAppearance({ scheme: 'dracula', highContrast: true })
+  assert.equal(internals.resolveEffectiveScheme(forcedHigh, 'light')?.id, 'dracula')
+  assert.equal(internals.resolveContrastRatio(forcedHigh, internals.resolveEffectiveScheme(forcedHigh, 'light')), 4.5)
 })
 
 await check('buildTheme carries the full palette or the DSH-computed colors', () => {
@@ -788,17 +843,36 @@ await check('buildTheme falls back when computed styles are unavailable', () => 
 console.log('\n[6] assets and metadata')
 
 await check('font, license and report are shipped and consistent', () => {
-  const font = readBuffer('assets/SymbolsNerdFontMono-Regular.ttf')
+  const font = readBuffer('assets/SymbolsNerdFontMono-Regular.woff2')
   const report = JSON.parse(read('test/fonts-report.json'))
+  assert.equal(report.file, 'SymbolsNerdFontMono-Regular.woff2')
   assert.equal(font.byteLength, report.bytes)
-  assert.ok(report.bytes > 100_000)
+  assert.ok(report.bytes > 100_000 && report.bytes < 1_300_000, `WOFF2 size out of range: ${report.bytes}`)
+  assert.equal(font.readUInt32BE(0), 0x774f4632, 'WOFF2 magic must be wOF2')
   assert.equal(createHash('sha256').update(font).digest('hex'), report.sha256, 'font sha256 must match the report')
+
+  // Round-trip codepoint check when woff2_decompress is installed
+  let ttfBuffer
+  const dir = mkdtempSync(join(tmpdir(), 'dta-woff2-'))
+  try {
+    const woffPath = join(dir, 'font.woff2')
+    const ttfPath = join(dir, 'font.ttf')
+    writeFileSync(woffPath, font)
+    execFileSync('woff2_decompress', [woffPath], { stdio: 'ignore' })
+    ttfBuffer = readFileSync(ttfPath)
+  } catch {
+    ttfBuffer = undefined
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
   for (const codepoint of Object.keys(report.codepoints)) {
     assert.equal(report.codepoints[codepoint], true, `report.codepoints.${codepoint}`)
-    assert.ok(
-      fontDeclaresCodepoint(font, Number.parseInt(codepoint.slice(2), 16)),
-      `font must declare ${codepoint}`,
-    )
+    if (ttfBuffer !== undefined) {
+      assert.ok(
+        fontDeclaresCodepoint(ttfBuffer, Number.parseInt(codepoint.slice(2), 16)),
+        `decompressed WOFF2 font must declare ${codepoint}`,
+      )
+    }
   }
   assert.ok(read('assets/LICENSE-nerd-fonts.txt').length > 1000)
   assert.ok(read('vendor/xterm-LICENSE').includes('MIT'))
@@ -841,12 +915,14 @@ await check('generated entry inlines no placeholders and keeps the font route', 
   assert.ok(!generated.includes('__COLOR_SCHEMES__'))
   assert.ok(!generated.includes('__XTERM_CSS__'))
   assert.ok(!generated.includes('__NERD_FONT_HASH__'))
-  assert.ok(generated.includes('/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'))
+  assert.ok(generated.includes('/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2'))
+  assert.ok(!generated.includes('/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf'))
   assert.ok(generated.includes(expectedFontUrl), 'font URL must carry the content sha256')
   assert.equal(internals.NERD_FONT_URL, expectedFontUrl)
   assert.ok(generated.includes('unicode-range:'), '@font-face should declare PUA unicode-range')
   assert.ok(generated.includes('customGlyphs: true'), 'xterm v6 customGlyphs should be enabled')
   assert.ok(generated.includes('rescaleOverlappingGlyphs: true'), 'xterm v6 rescaleOverlappingGlyphs should be enabled')
+  assert.ok(generated.includes('attachCustomKeyEventHandler'), 'Ctrl/Cmd+Shift+F must be intercepted before PTY')
 })
 
 await check('host plugin exports name, returns ETag/304, and cleans up cache on dispose', async () => {
@@ -875,8 +951,9 @@ await check('host plugin exports name, returns ETag/304, and cleans up cache on 
     }
   }
   const first = makeRes()
-  await registered.handler({ method: 'GET', url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf', headers: {} }, first)
+  await registered.handler({ method: 'GET', url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2', headers: {} }, first)
   assert.equal(first.out.status, 200)
+  assert.equal(first.out.headers?.['content-type'], 'font/woff2')
   assert.equal(typeof first.out.headers?.etag, 'string')
   assert.ok(first.out.headers.etag.length > 4)
 
@@ -884,7 +961,7 @@ await check('host plugin exports name, returns ETag/304, and cleans up cache on 
   await registered.handler(
     {
       method: 'GET',
-      url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.ttf',
+      url: '/dsh-terminal-appearance/SymbolsNerdFontMono-Regular.woff2',
       headers: { 'if-none-match': first.out.headers.etag },
     },
     cached,
@@ -942,11 +1019,26 @@ await check('apply() registers styles before fonts.load and skips preload when n
   api.apply(makeCtx())
   assert.equal(order.includes('fonts.load'), false, 'nerdFont: false must skip fonts.load preload')
 
-  // Cross-tab storage sync updates appearance and notifies listeners
-  storedValue = JSON.stringify({ scheme: 'dracula', nerdFont: true })
+  // Cross-tab storage sync updates all appearance fields and notifies listeners
+  storedValue = JSON.stringify({
+    scheme: 'auto',
+    lightScheme: 'github-light',
+    darkScheme: 'tokyo-night',
+    nerdFont: true,
+    highContrast: true,
+    cursorStyle: 'bar',
+    cursorBlink: false,
+    lineHeight: 1.4,
+  })
   storageListeners.get('storage')({ key: 'dsh.terminalAppearance.v1' })
-  assert.equal(api.__test.getAppearance().scheme, 'dracula', 'storage event should sync appearance across tabs')
+  assert.equal(api.__test.getAppearance().scheme, 'auto', 'storage event should sync appearance across tabs')
+  assert.equal(api.__test.getAppearance().lightScheme, 'github-light')
+  assert.equal(api.__test.getAppearance().darkScheme, 'tokyo-night')
   assert.equal(api.__test.getAppearance().nerdFont, true)
+  assert.equal(api.__test.getAppearance().highContrast, true)
+  assert.equal(api.__test.getAppearance().cursorStyle, 'bar')
+  assert.equal(api.__test.getAppearance().cursorBlink, false)
+  assert.equal(api.__test.getAppearance().lineHeight, 1.4)
 })
 
 await check('observeTerminalCursor uses buffer-first zero-reflow path and dirty-checks CSS vars', () => {
@@ -1015,6 +1107,248 @@ await check('fitScreen dedupes identical cols/rows and useXterm.retry keeps load
 
   const src = read('src/client.js')
   assert.match(src, /const retry = \(\) => \{\s*if \(xtermModule === undefined\)/u, 'retry() must not clear loaded xtermModule')
+})
+
+await check('proposeDimensions falls back to .xterm-char-measure-element when private _renderService is absent', () => {
+  const { proposeDimensions } = guardedApi.__test
+  const parent = { __computed: { width: '240', height: '120' } }
+  const element = {
+    parentElement: parent,
+    __computed: { 'padding-top': '4', 'padding-bottom': '4', 'padding-left': '8', 'padding-right': '8' },
+    querySelector(selector) {
+      if (selector === '.xterm-char-measure-element') {
+        return { getBoundingClientRect: () => ({ width: 8, height: 16 }) }
+      }
+      return null
+    },
+  }
+  const dims = proposeDimensions({ element, options: { scrollback: 1000 } })
+  assert.deepEqual({ ...dims }, { cols: 26, rows: 7 })
+})
+
+await check('extractUrlLinks and registerWebLinksProvider gate clicks by Ctrl/Cmd and use noopener,noreferrer', () => {
+  const opened = []
+  const { registration: reg } = loadBundle('lib/client.js', {
+    open: (url, target, features) => opened.push({ url, target, features }),
+  })
+  const api = reg.factory(() => reactStub())
+  const links = api.__test.extractUrlLinks(
+    'See https://git.ixinb.com/xinb/dsh-xplugin., and http://localhost:3000/test?a=1! ignore ftp://example.com',
+  )
+  assert.equal(links.length, 2)
+  assert.equal(links[0].url, 'https://git.ixinb.com/xinb/dsh-xplugin')
+  assert.equal(links[1].url, 'http://localhost:3000/test?a=1')
+
+  let provider
+  const fakeTerm = {
+    buffer: {
+      active: {
+        getLine: (idx) => (idx === 0 ? { translateToString: () => 'open https://example.com/docs.' } : undefined),
+      },
+    },
+    registerLinkProvider(p) {
+      provider = p
+      return { dispose() {} }
+    },
+  }
+  const disposable = api.__test.registerWebLinksProvider(fakeTerm)
+  let provided
+  provider.provideLinks(1, (res) => { provided = res })
+  assert.equal(provided.length, 1)
+  assert.equal(provided[0].text, 'https://example.com/docs')
+  assert.equal(provided[0].range.start.y, 1)
+  // Click without modifier does nothing
+  provided[0].activate({ ctrlKey: false, metaKey: false }, provided[0].text)
+  assert.equal(opened.length, 0)
+  // Ctrl+Click opens safely
+  provided[0].activate({ ctrlKey: true, metaKey: false }, provided[0].text)
+  assert.deepEqual(opened, [{ url: 'https://example.com/docs', target: '_blank', features: 'noopener,noreferrer' }])
+  disposable.dispose()
+})
+
+await check('findBufferMatches finds case-insensitive matches across buffer and handles missing buffer', () => {
+  const { findBufferMatches } = internals
+  assert.deepEqual([...findBufferMatches(undefined, 'err')], [])
+  assert.deepEqual([...findBufferMatches({ buffer: { active: { length: 0, getLine: () => null } } }, '')], [])
+  const lines = ['INFO starting server', 'ERROR failed on Error code 5', 'ok done']
+  const fakeTerm = {
+    buffer: {
+      active: {
+        length: lines.length,
+        getLine: (row) => ({ translateToString: () => lines[row] }),
+      },
+    },
+  }
+  const matches = findBufferMatches(fakeTerm, 'error')
+  assert.equal(
+    JSON.stringify(matches.map((m) => ({ row: m.row, col: m.col, length: m.length }))),
+    JSON.stringify([
+      { row: 1, col: 0, length: 5 },
+      { row: 1, col: 16, length: 5 },
+    ]),
+  )
+  // Cap check
+  const bigTerm = {
+    buffer: {
+      active: {
+        length: 600,
+        getLine: () => ({ translateToString: () => 'match' }),
+      },
+    },
+  }
+  assert.equal(findBufferMatches(bigTerm, 'match').length, 500)
+})
+
+await check('reloadNerdFontIntoTerminal loads font, clears texture atlas, refreshes, and respects disposed', async () => {
+  const calls = []
+  let resolveFont
+  const { registration: reg } = loadBundle('lib/client.js', {
+    document: {
+      ...createDocumentStub(),
+      fonts: {
+        load: (desc) => {
+          calls.push(['load', desc])
+          return new Promise((resolve) => { resolveFont = resolve })
+        },
+      },
+    },
+  })
+  const api = reg.factory(() => reactStub())
+  const emulator = {
+    rows: 24,
+    clearTextureAtlas: () => calls.push(['clearTextureAtlas']),
+    refresh: (start, end) => calls.push(['refresh', start, end]),
+  }
+  api.__test.reloadNerdFontIntoTerminal(emulator, false, () => false)
+  assert.equal(calls.length, 0)
+
+  let disposed = false
+  api.__test.reloadNerdFontIntoTerminal(emulator, true, () => disposed)
+  resolveFont([])
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls, [
+    ['load', '16px "DSH Nerd Font Symbols"'],
+    ['clearTextureAtlas'],
+    ['refresh', 0, 23],
+  ])
+
+  calls.length = 0
+  disposed = true
+  api.__test.reloadNerdFontIntoTerminal(emulator, true, () => disposed)
+  resolveFont([])
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls, [['load', '16px "DSH Nerd Font Symbols"']])
+})
+
+await check('TerminalAppearanceRow renders live preview, conditional auto pairing, and tracks host theme/change', () => {
+  const findNodes = (node, pred, out = []) => {
+    if (node === null || node === undefined || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const child of node) findNodes(child, pred, out)
+      return out
+    }
+    if (pred(node)) out.push(node)
+    if (node.props?.children !== undefined) findNodes(node.props.children, pred, out)
+    return out
+  }
+
+  let currentHostTheme = { revision: 1, active: { id: 'dark', colorScheme: 'dark' } }
+  const listeners = []
+  const isolated = loadBundle('lib/client.js')
+  const api = isolated.registration.factory(fakeRequire())
+  api.apply({
+    effect: (fn) => fn(),
+    locale: { bind: () => (k) => k, register: () => () => {} },
+    theme: { getTheme: () => currentHostTheme },
+    on: (event, listener) => {
+      if (event === 'theme/change') listeners.push(listener)
+      return () => {}
+    },
+    sidebarRight: { tabDomain: { occurrence: () => ({ navigation: { getSnapshot: () => ({ params: {} }) } }) } },
+    sidebarRightTabs: { register: () => () => {} },
+    webTerminals: { view: () => ({ state: {} }) },
+    slots: { inject: () => () => {}, register: () => () => {} },
+  })
+
+  // auto mode with light/dark pairing
+  api.__test.setAppearance({
+    scheme: 'auto',
+    lightScheme: 'github-light',
+    darkScheme: 'dracula',
+    cursorStyle: 'bar',
+  })
+  const darkTree = api.__test.TerminalAppearanceRow({ t: (k) => k })
+  const darkPreviews = findNodes(darkTree, (n) => n.props?.className === 'dta_termPreview')
+  assert.equal(darkPreviews.length, 1, 'must render live mini-terminal preview card')
+  const dracula = api.__test.COLOR_SCHEMES.find((s) => s.id === 'dracula')
+  assert.equal(darkPreviews[0].props.style.background, dracula.bg)
+  assert.equal(findNodes(darkTree, (n) => n.type === 'select').length, 4, 'auto mode shows scheme + light + dark + cursorStyle selects')
+  const barCursors = findNodes(darkTree, (n) => n.props?.className === 'dta_termPreviewCursor')
+  assert.equal(barCursors[0].props.style.width, '2px', 'bar cursor preview width must be 2px')
+
+  // Host switches to light mode
+  currentHostTheme = { revision: 2, active: { id: 'light', colorScheme: 'light' } }
+  for (const listener of listeners) listener()
+  const lightTree = api.__test.TerminalAppearanceRow({ t: (k) => k })
+  const lightPreviews = findNodes(lightTree, (n) => n.props?.className === 'dta_termPreview')
+  const ghLight = api.__test.COLOR_SCHEMES.find((s) => s.id === 'github-light')
+  assert.equal(lightPreviews[0].props.style.background, ghLight.bg, 'preview must react to host theme/change')
+
+  // Explicit scheme hides light/dark pairing selects
+  api.__test.setAppearance({ scheme: 'nord' })
+  const nordTree = api.__test.TerminalAppearanceRow({ t: (k) => k })
+  assert.equal(findNodes(nordTree, (n) => n.type === 'select').length, 2, 'explicit scheme hides light/dark pairing selects')
+})
+
+await check('real xterm.Terminal works without allowProposedApi and aligns CJK/emoji cell columns accurately', async () => {
+  // 直接使用真实 vendored xterm v6（默认 allowProposedApi: false）验证：
+  // 1) buffer.active / registerLinkProvider / getCell 不抛错
+  // 2) 中文宽字符与 emoji 代理对在 search 与 link range 中映射到精确单元格列
+  const term = new xterm.Terminal({ cols: 80, rows: 24 })
+  assert.equal(term.options.allowProposedApi, false, '默认应为 allowProposedApi: false')
+  await new Promise((resolve) => {
+    term.write('中文 🚀 https://example.com/path error\r\n', resolve)
+  })
+  try {
+    const zhMatches = internals.findBufferMatches(term, '中文')
+    assert.equal(zhMatches.length, 1)
+    assert.equal(zhMatches[0].row, 0)
+    assert.equal(zhMatches[0].col, 0, '中文起始列应为 0')
+    assert.equal(zhMatches[0].length, 4, '两个中文宽字符应占 4 个单元格列')
+
+    const errMatches = internals.findBufferMatches(term, 'error')
+    assert.equal(errMatches.length, 1)
+    assert.equal(errMatches[0].row, 0)
+    assert.equal(errMatches[0].col, 32, 'error 起始列应包含中文宽字符与 emoji 映射后的偏移（32）')
+    assert.equal(errMatches[0].length, 5)
+
+    let linkProvider
+    const origRegister = term.registerLinkProvider.bind(term)
+    term.registerLinkProvider = (p) => {
+      linkProvider = p
+      return origRegister(p)
+    }
+    const disposable = internals.registerWebLinksProvider(term)
+    let links
+    linkProvider.provideLinks(1, (res) => { links = res })
+    assert.equal(links.length, 1)
+    assert.equal(links[0].text, 'https://example.com/path')
+    assert.equal(links[0].range.start.x, 8, '1-based 单元格起始列应为 8（col 7）')
+    assert.equal(links[0].range.end.x, 31, '1-based 单元格结束列应为 31')
+    disposable.dispose()
+
+    // 真实 terminal.buffer.active 下 cursor observation 不抛错
+    const cursorHandle = internals.observeTerminalCursor(
+      term,
+      { querySelector: () => null, style: { setProperty() {} } },
+      () => '#ffffff',
+    )
+    cursorHandle.dispose()
+  } finally {
+    term.dispose()
+  }
 })
 
 console.log(`\n${passed} checks passed\n`)

@@ -4,10 +4,10 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 
 | 插件 | 版本 | 功能 |
 |---|---|---|
-| dsh-content-guard | 0.6.1 | 发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认 |
-| dsh-gitea-cli | 0.1.4 | 注入官方 gt Skill（含 references），包内自带 gt 2.1.0 二进制（Linux amd64，免自行安装） |
-| dsh-ssh-key-guard | 0.5.5 | 向系统提示词注入 SSH 密钥安全规则；启用时注册 ssh-agent-discovery skill，扫描运行中的 ssh-agent 并提取 socket（配置 -F 后提醒使用） |
-| dsh-terminal-appearance | 0.1.6 | 右侧终端 Nerd Font 图标与配色方案 |
+| dsh-content-guard | 0.7.0 | 发往模型 API 的内容审查；支持无感自动脱敏（redact）、辅助请求防护、中国生态凭证检测与快速预过滤 |
+| dsh-gitea-cli | 0.2.0 | 注入官方 gt Skill（含构建期元数据缓存），自带 gt 2.1.0 与无感安全带 shim（防交互/误删、长输出落盘防撑爆） |
+| dsh-ssh-key-guard | 0.6.0 | 以 ssh_config 为中心的 SSH 密钥安全指引；内置纯 Node agent 探活与常驻固定 symlink，精简规则与原生加固卡片 |
+| dsh-terminal-appearance | 0.2.0 | 右侧终端 WOFF2 Nerd Font 图标（体积减半）、明暗配对配色、对比度/光标/行高定制、URL 链接/搜索与实时预览 |
 
 各插件的完整版本变更记录见对应 `plugins/<name>/CHANGELOG.md`，并随 npm 包附带。
 
@@ -16,7 +16,7 @@ DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，
 插件发布在 npm 官方源（`registry.npmjs.org`，DSH 默认注册表），按包名安装即可：
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.6.1 dsh-gitea-cli@0.1.4 dsh-ssh-key-guard@0.5.5 dsh-terminal-appearance@0.1.6
+dsh plugin --profile web add dsh-content-guard@0.7.0 dsh-gitea-cli@0.2.0 dsh-ssh-key-guard@0.6.0 dsh-terminal-appearance@0.2.0
 ```
 
 - 包名不带 scope，直接使用 npm 包名；按注册表包名安装的插件会参与更新检查。

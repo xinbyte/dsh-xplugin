@@ -1,7 +1,7 @@
 {
   "name": "dsh-content-guard",
-  "version": "0.6.1",
-  "description": "发往模型 API 的内容审查；命中弹窗授权，默认一直等待人工确认（不自动超时）。",
+  "version": "0.7.0",
+  "description": "发往模型 API 的内容审查；支持静默脱敏（redact）、弹窗授权（ask，默认不超时）与硬阻断（block）。",
   "keywords": [
     "dsh",
     "deepseek-harness",

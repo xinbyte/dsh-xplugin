@@ -1,7 +1,7 @@
 {
   "name": "dsh-gitea-cli",
-  "version": "0.1.4",
-  "description": "注入官方 gitea-cli 的 gt Skill（含 references），并在包内附带 gt 2.1.0 二进制（Linux amd64），无需另行安装。",
+  "version": "0.2.0",
+  "description": "注入官方 gitea-cli 的 gt Skill（含 references），附带 gt 2.1.0（Linux amd64）与薄型策略/大输出落盘包装层 shim/gt。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -22,10 +22,20 @@
     "./icon": "./icon.svg"
   },
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "node test/verify.mjs"
+  },
+  "xplugin": {
+    "build": {
+      "outputs": [
+        "lib/skill-meta.json",
+        "lib/gt-cli-meta.json"
+      ]
+    }
   },
   "files": [
     "lib",
+    "shim",
     "bin/gt",
     "bin/gt-version.json",
     "skills",

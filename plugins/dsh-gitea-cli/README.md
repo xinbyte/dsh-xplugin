@@ -4,13 +4,7 @@
 
 ## 更新说明
 
-当前版本 `0.1.4` 随包附带 [CHANGELOG.md](CHANGELOG.md)，无运行时行为变更。`0.1.3` 的主要变更：
-
-- 启动校验增加运行时平台/架构检查（`platform-mismatch`）与 SHA-256 stat 缓存。
-- frontmatter 支持块标量头行内注释，并容错跳过未知可选顶层字段。
-- `PLUGIN.md` 版本号动态渲染，首个 bash 代码块不再强制每轮执行 `gt --version`。
-
-完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 `0.2.0` 新增薄型运行时包装层 `shim/gt`（硬禁 `auth token`、拦截不可逆删除与交互陷阱、超长日志自动落盘防爆上下文且不破坏 `--json`/`--jq`）、构建期 `lib/skill-meta.json` 预提取、`lib/frontmatter.js` 模块拆分及 256 KiB 分块 / 异步流式 SHA-256 校验。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 包内二进制
 
@@ -35,11 +29,20 @@ DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物
 - `bin/gt` 存在、是普通文件且可执行；
 - `bin/gt-version.json` 可读，包含非空 `version` 与合法 `sha256`；
 - 当前运行时平台/架构（`process.platform`/`process.arch`）与 `bin/gt-version.json` 的 `platform` 一致，否则返回 `platform-mismatch` 并跳过注册；
-- `bin/gt` 的 SHA-256 与 `bin/gt-version.json` 中的 `sha256` 一致（按 `stat` 签名缓存哈希，文件变化或修改后 2 秒内重新计算）。
+- `bin/gt` 的 SHA-256 与 `bin/gt-version.json` 中的 `sha256` 一致（256 KiB 分块计算消除 36 MB 内存峰值，并按 `stat` 签名缓存；另导出异步 `validateGtBinaryAsync()`）。
 
 任何一项失败都会通过 `ctx.logger.warn` 输出明确诊断并跳过 skill 注册（校验失败不抛同步异常），
-避免 Agent 拿到不可用的工具。首次加载对约 36 MB 的二进制计算一次 SHA-256 并按 `stat` 签名缓存；
-如安装文件损坏，重新安装插件即可。
+避免 Agent 拿到不可用的工具。
+
+### 薄型包装层 `shim/gt`（无感运行时护栏）
+
+不改动上游 `bin/gt` 原文件，通过 `PATH={{GT_SHIM_DIR}}:{{GT_BIN_DIR}}:$PATH` 透明接入：
+
+- 自动设置 `GITEA_CLI_NO_UPDATE_NOTIFIER=1`；
+- 硬禁 `gt auth token`（即使前置 `-R` 等全局参数，退出码 `4`）；
+- 阻止 `-e` / `--editor` / `-w` / `--web` / `--interactive` / `--select` 交互陷阱（基于构建期从内置 `gt` 提取的 `lib/gt-cli-meta.json` 精确区分命令别名、多级子命令及布尔/带值短选项，退出码 `2`；显式 `DSH_GT_ALLOW_INTERACTIVE=1` 可放行）；
+- 仅拦截不可逆删除 `repo delete` / `release delete`（含别名 `repo rm` / `release rm`，退出码 `2`；用户确认后设 `DSH_GT_ALLOW_DELETE=1` 放行），常规读/评/建 PR/查 CI 无感直通；
+- 对超长 `run logs` / `pr diff` / `api` / `issue view` / `pr view` 非 JSON 输出（默认 `> 32 KiB`，`--raw-full` 或 `DSH_GT_MAX_OUTPUT_BYTES=0` 关闭）自动落盘为 `0600` 临时文件并返回 40 行头部 + 80 行尾部摘要与路径；带 `--json`/`--jq` 时仅在超过 `256 KiB` 时落盘并提示路径，绝不从中间截断破坏 JSON 结构。
 
 ## 注入的 Skill：官方 gt
 
@@ -51,24 +54,16 @@ DSH 也会跳过该 bundle。需要等插件补充对应平台的二进制产物
 
 注册时的适配（不修改官方正文）：
 
-1. 解析 `SKILL.md` 的 YAML frontmatter（支持 BOM/CRLF、单/双引号转义、折叠 `>` 与字面 `|` 块、块头行内注释、普通多行标量和注释），
-   使用其中的官方 `description` 做模型路由，剥离 frontmatter 后保留正文。核心字段（`name` / `description` / `license`）严格校验；
-   未知可选顶层字段（含嵌套块或 flow 集合）容错跳过，避免上游新增可选元数据时阻塞注册。核心字段格式异常或缺少有效 `description`
-   时会通过 `ctx.logger.warn` 输出告警并跳过注册。
-2. 在正文前加入 `skills/PLUGIN.md`：要求每次 `bash` 调用先执行
-   `export PATH=<插件 bin 目录>:$PATH` 和 `export GITEA_CLI_NO_UPDATE_NOTIFIER=1`，这样官方正文中的
-   `gt ...` 命令会直接命中内置二进制。前言同时禁止 `gt upgrade`、替换内置二进制和打印 token。
-3. 注册时设置 `path` 与 `resourceBase` 指向 `skills/gt`，DSH 会把该目录作为 skill 基础目录，
-   官方正文里的 `references/monitoring.md`、`references/resources.md` 等相对链接可直接解析。
-
-内置二进制仅支持 Linux x86_64；在其它平台上启动校验会以 `platform-mismatch` 明确告警并跳过注册。
+1. 构建期（`scripts/build.mjs`）预解析 `SKILL.md` 生成 `lib/skill-meta.json`，运行时 SHA-256 一致即零解析命中；不匹配时无缝回退至 `lib/frontmatter.js` 严格解析。
+2. 在正文前加入 `skills/PLUGIN.md`：`export PATH=<shim>:<bin>:$PATH` 与 `export GITEA_CLI_NO_UPDATE_NOTIFIER=1`。
+3. 注册时设置 `path` 与 `resourceBase` 指向 `skills/gt`，官方 `references/*.md` 相对链接可直接解析。
 
 ## 调用示例
 
 在插件安装目录中：
 
 ```bash
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/shim:$PWD/bin:$PATH"
 export GITEA_CLI_NO_UPDATE_NOTIFIER=1
 gt --version
 gt issue list -R owner/repo --json number,title,state
@@ -81,7 +76,7 @@ DSH 中的 Agent 不需要自己寻找路径：加载 `gt` skill 后会得到带
 在插件目录中执行，按提示完成即可：
 
 ```bash
-export PATH="$PWD/bin:$PATH"
+export PATH="$PWD/shim:$PWD/bin:$PATH"
 gt auth login --host https://gitea.example.org
 ```
 
@@ -94,7 +89,7 @@ gt auth login --host https://gitea.example.org
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-gitea-cli@0.1.4
+dsh plugin --profile web add dsh-gitea-cli@0.2.0
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-gitea-cli`。包只支持 Linux x64。

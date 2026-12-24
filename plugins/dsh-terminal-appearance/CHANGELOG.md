@@ -2,6 +2,21 @@
 
 本文件记录 `dsh-terminal-appearance` 的版本变更。更早的版本未维护变更日志。
 
+## [0.2.0] - 2026-12-24
+
+### 新增
+
+- 内置 Nerd Font 字体由 TTF 无损转换为 **WOFF2**（保留全部 `cmap` 码位，体积显著下降），路由切换为 `font/woff2`。
+- 新增明暗双轨自动配色（`auto` 模式下可分别为浅色/深色界面指定配色）、可配置对比度开关（`highContrast`：精选主题默认 `1` 忠实还原原版配色，开启后切至 `4.5`）、光标形态（`block`/`bar`/`underline`）、闪烁开关与行高（`1.0`–`1.6`）。
+- 基于 xterm v6 原生 `registerLinkProvider` 支持 `Ctrl/Cmd+Click` 打开 `http(s)://` 链接；新增轻量终端内搜索条（`Ctrl/Cmd+Shift+F`，支持上下跳转与匹配计数）。
+- 设置页升级为实时渲染的迷你终端预览卡片（展示提示符、Nerd 图标、ANSI 彩字、diff 与当前光标样式）。
+
+### 修复与优化
+
+- 修复运行时从 `nerdFont: false` 动态切换回 `true` 时未重新加载并刷新字形图集的问题，移除 `fontFamily` 临时拼接 hack。
+- `proposeDimensions` 在缺少 `_core._renderService.dimensions` 时优雅回退至 `.xterm-char-measure-element` 测量。
+- 跨标签页 `storage` 同步覆盖全部新增外观字段，并保持与旧版 `{ scheme, nerdFont }` 存储格式向后兼容。
+
 ## [0.1.6] - 2026-12-24
 
 ### 文档

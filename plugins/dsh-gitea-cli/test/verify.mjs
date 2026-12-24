@@ -16,6 +16,8 @@ import {
 import { dirname, join } from 'node:path'
 import {
 	GT_BINARY,
+	GT_SHIM_BINARY,
+	GT_SHIM_DIR,
 	GT_VERSION_INFO,
 	SKILL_DIR,
 	SKILL_NAME,
@@ -28,6 +30,7 @@ import {
 	renderSkill,
 	shellQuote,
 	validateGtBinary,
+	validateGtBinaryAsync,
 } from '../lib/index.js'
 
 function capture(options) {
@@ -102,11 +105,14 @@ assert.ok(!/\bundefined\b/.test(skill.content), 'skill 不应出现 undefined')
 
 const preambleTemplate = readFileSync(join(import.meta.dirname, '../skills/PLUGIN.md'), 'utf8')
 assert.ok(skill.content.includes(renderSkill(preambleTemplate).trim()), 'skill 应包含渲染后的插件前言')
-assert.ok(skill.content.includes(`export PATH=${shellQuote(dirname(GT_BINARY))}:$PATH`), '前言应把内置二进制目录加入 PATH')
+assert.ok(
+	skill.content.includes(`export PATH=${shellQuote(GT_SHIM_DIR)}:${shellQuote(dirname(GT_BINARY))}:$PATH`),
+	'前言应把 shim 目录与内置二进制目录依次加入 PATH',
+)
 assert.ok(skill.content.includes(`gt ${loadGtVersion()}`), '前言应写明内置版本')
 assert.ok(skill.content.includes('GITEA_CLI_NO_UPDATE_NOTIFIER=1'), '前言应关闭更新检查')
 const firstBashBlock = /```bash\r?\n([\s\S]*?)```/.exec(preambleTemplate)?.[1] ?? ''
-assert.ok(firstBashBlock.includes('export PATH={{GT_BIN_DIR}}:$PATH'), '前言首个 bash 块应设置 PATH')
+assert.ok(firstBashBlock.includes('export PATH={{GT_SHIM_DIR}}:{{GT_BIN_DIR}}:$PATH'), '前言首个 bash 块应设置 shim+bin PATH')
 assert.ok(firstBashBlock.includes('GITEA_CLI_NO_UPDATE_NOTIFIER=1'), '前言首个 bash 块应设置 GITEA_CLI_NO_UPDATE_NOTIFIER')
 assert.equal(firstBashBlock.includes('gt --version'), false, '前言首个 bash 块不应强制每次调用执行 gt --version')
 for (const needle of [
@@ -434,6 +440,249 @@ try {
 	)
 	assert.equal(unknownOptional.ok, true, '未知可选顶层字段（含 flow 数组与嵌套块）应容错跳过')
 	assert.equal(unknownOptional.meta.description, 'valid desc')
+
+	// --- v0.2.0: 异步流式 SHA-256 校验与构建期元数据 ---
+	const asyncOk = await validateGtBinaryAsync({ binaryPath: validBinary, versionInfoPath: validInfo })
+	assert.equal(asyncOk.ok, true, 'validateGtBinaryAsync 应校验通过')
+	assert.equal(asyncOk.sha256, fakeSha256)
+	const asyncMismatch = await validateGtBinaryAsync({ binaryPath: validBinary, versionInfoPath: mismatchInfo })
+	assert.equal(asyncMismatch.ok, false)
+	assert.equal(asyncMismatch.reason, 'sha256-mismatch')
+
+	const metaPath = join(dirname(dirname(SKILL_PATH)), '..', 'lib', 'skill-meta.json')
+	assert.ok(existsSync(metaPath), '构建期应生成 lib/skill-meta.json')
+	const skillMeta = JSON.parse(readFileSync(metaPath, 'utf8'))
+	assert.equal(skillMeta.sha256, createHash('sha256').update(officialSource, 'utf8').digest('hex'))
+	assert.equal(skillMeta.meta.description, skill.description)
+	assert.equal(officialSource.slice(skillMeta.bodyOffset), parsed.body)
+
+	// --- v0.2.0: shim/gt 运行时护栏与大输出落盘 ---
+	const cliMetaPath = join(dirname(dirname(SKILL_PATH)), '..', 'lib', 'gt-cli-meta.json')
+	assert.ok(existsSync(cliMetaPath), '构建期应生成 lib/gt-cli-meta.json')
+	const cliMeta = JSON.parse(readFileSync(cliMetaPath, 'utf8'))
+	assert.equal(cliMeta.schemaVersion, 1, 'gt-cli-meta.json schemaVersion 应为 1')
+	assert.equal(cliMeta.binarySha256, actualHash, 'gt-cli-meta.json 应绑定内置 gt 的 SHA-256')
+	assert.ok(Object.keys(cliMeta.commands).length >= 370, 'gt-cli-meta.json 应完整覆盖 gt 2.1.0 命令树')
+	assert.equal(cliMeta.aliases['repo rm'], 'repo delete', '应包含 repo rm 别名映射')
+	assert.equal(cliMeta.aliases['pr new'], 'pr create', '应包含 pr new 别名映射')
+
+	assert.deepEqual(readdirSync(GT_SHIM_DIR), ['gt'], 'shim 目录应仅暴露 gt 启动器，避免污染 PATH')
+	assert.ok(existsSync(join(dirname(GT_SHIM_DIR), 'lib', 'gt-shim.mjs')), '应存在 lib/gt-shim.mjs')
+	accessSync(GT_SHIM_BINARY, constants.X_OK)
+	const { spawnSync } = await import('node:child_process')
+
+	const runShim = (args, extraEnv = {}) =>
+		spawnSync(GT_SHIM_BINARY, args, {
+			encoding: 'utf8',
+			env: { ...process.env, ...extraEnv },
+		})
+
+	// 1) 透明透传真实 gt --version 与 schema
+	const shimVer = runShim(['--version'])
+	assert.equal(shimVer.status, 0)
+	assert.ok(shimVer.stdout.includes(`gt version ${info.version}`))
+
+	// 2) 硬禁 gt auth token（含前置全局参数 -R / --user / --cwd / --sudo / --csv / -q）
+	const blockedTok1 = runShim(['auth', 'token'])
+	assert.equal(blockedTok1.status, 4, 'gt auth token 应被 shim 硬禁 (exit 4)')
+	for (const bypassArgs of [
+		['-R', 'owner/repo', 'auth', 'token'],
+		['--user', 'deepseek', 'auth', 'token'],
+		['--cwd', '/tmp', 'auth', 'token'],
+		['--sudo', 'root', 'auth', 'token'],
+		['--csv', 'id,title', 'auth', 'token'],
+		['-q', '.', 'auth', 'token'],
+		['-q.', 'auth', 'token'],
+	]) {
+		assert.equal(
+			runShim(bypassArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			4,
+			`${bypassArgs.join(' ')} 必须被 shim 硬禁 (exit 4)`,
+		)
+	}
+
+	// 3) 阻止 -e / --editor / -w / --web / --interactive / --select，但不得误判 `--body -w` 或带值短参数内联值
+	const blockedInteractiveCases = [
+		['issue', 'create', '-e', '--title', 'x'],
+		['pr', 'review', '-e', '3'],
+		['pr', 'review', '--comment', '--interactive', '3'],
+		['pr', 'review', '-a', '--interactive', '3'],
+		['pr', 'review', '-ae', '3'],
+		['issue', 'create', '-we', '--title', 'x'],
+		// Review #52: 跨命令布尔短选项 (-d/-f/-m)、三级子命令、别名、=value 组合与 --select
+		['pr', 'create', '-d', '--web'],
+		['pr', 'create', '-f', '--web'],
+		['pr', 'create', '-f', '-e'],
+		['pr', 'create', '-df', '--web'],
+		['pr', 'create', '-dfw'],
+		['pr', 'new', '-d', '--web'],
+		['pr', 'merge', '-m', '--interactive'],
+		['pr', 'merge', '-m', '-e'],
+		['pr', 'merge', '-me'],
+		['pr', 'review', 'create', '-e'],
+		['pr', 'review', '-ea=false', '3'],
+		['pr', 'diff', '3', '-we', '*.lock'],
+		['issue', 'list', '--select'],
+		['pr', 'ls', '--select'],
+	]
+	for (const blockedArgs of blockedInteractiveCases) {
+		assert.equal(
+			runShim(blockedArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			2,
+			`${blockedArgs.join(' ')} 必须被拦截为交互参数 (exit 2)`,
+		)
+	}
+	assert.equal(runShim(['issue', 'create', '--editor']).status, 2)
+	assert.equal(runShim(['pr', 'view', '--web']).status, 2)
+	assert.equal(runShim(['pr', 'view', '-w']).status, 2)
+	assert.equal(runShim(['issue', 'create', '--interactive']).status, 2)
+
+	const bodyDashW = runShim(['issue', 'create', '--body', '-w'], { DSH_GT_REAL_BIN: '/bin/echo' })
+	assert.equal(bodyDashW.status, 0, '`--body -w` 的值位不应被误判为交互参数 -w')
+	assert.ok(bodyDashW.stdout.includes('--body -w'))
+	const assigneeDashW = runShim(['issue', 'create', '-a', '-w', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' })
+	assert.equal(assigneeDashW.status, 0, '`issue create -a` 的值位不应被误判为交互参数 -w')
+
+	// Review #51 & #52: 命令感知 -e/-w、未知/未收录带值短参数内联值、布尔 =false 与 help 子命令放行
+	for (const allowedArgs of [
+		['run', 'list', '-e', 'push'],
+		['run', 'ls', '-w', 'ci.yml'],
+		['run', 'list', '-e', '-w'],
+		['pr', 'diff', '3', '-e', '*.lock'],
+		['commit', 'diff', 'abc', '-e', '*.lock'],
+		['browse', '-w'],
+		['-R', 'owner/we', 'issue', 'list'],
+		['-Rowner/we', 'issue', 'list'],
+		['issue', 'create', '-pwe', '--title', 'x'],
+		['issue', 'list', '-Awe'],
+		['issue', 'list', '-Sweb'],
+		['issue', 'ls', '-Sweb'],
+		['pr', 'create', '-rwe'],
+		['pr', 'create', '-pwe'],
+		['pr', 'create', '-dpwe'],
+		['pr', 'create', '-dp', '--web'],
+		['pr', 'diff', '3', '-ew'],
+		['repo', 'deploy-key', 'add', '-w'],
+		['pr', 'view', '--web=false'],
+		['pr', 'review', '-ae=false', '3'],
+		['help', 'auth', 'token'],
+	]) {
+		assert.equal(
+			runShim(allowedArgs, { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+			0,
+			`${allowedArgs.join(' ')} 不应被误拦为交互参数`,
+		)
+	}
+
+	// Review #53: POSIX `exec node --` 启动器必须阻止 Node 抢先解析 gt 的 `--env-file` / `--version` 等参数
+	for (const [args, expected] of [
+		[['secret', 'set', 'MY_SECRET', '--env-file', '-'], 'secret set MY_SECRET --env-file -'],
+		[['secret', 'set', '--env-file', '/nonexistent/path/file.env'], 'secret set --env-file /nonexistent/path/file.env'],
+		[['variable', 'set', '--env-file', '-'], 'variable set --env-file -'],
+		[['secret', 'set', '--env-file', '--web'], 'secret set --env-file --web'],
+		[['issue', 'create', '--title', '--version'], 'issue create --title --version'],
+	]) {
+		const res = runShim(args, { DSH_GT_REAL_BIN: '/bin/echo' })
+		assert.equal(res.status, 0, `${args.join(' ')} 不应被 Node 截获 (stderr: ${res.stderr.trim()})`)
+		assert.ok(res.stdout.includes(expected), `${args.join(' ')} 应完整透传参数，实际 stdout: ${res.stdout.trim()}`)
+	}
+
+	// 4) 仅拦截不可逆删除（含别名 repo rm / release rm 与前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
+	const mockGt = writeTemp(
+		'mock-gt.sh',
+		'#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "logs" ]; then\n  i=1; while [ $i -le 200 ]; do echo "log line $i payload-0123456789abcdef"; i=$((i+1)); done\n  exit 7\nfi\nif [ "$1" = "api" ] || [ "$3" = "api" ]; then\n  printf \'{"items":[\'; i=1; while [ $i -le 120 ]; do [ $i -gt 1 ] && printf ","; printf \'"item-%s"\' "$i"; i=$((i+1)); done; printf \']}\'\n  exit 0\nfi\necho "mock-ok:$*"\n',
+		0o755,
+	)
+	assert.equal(runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['release', 'delete', 'v1'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['repo', 'rm', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['release', 'rm', 'v1'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--cwd', '/tmp', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--cwd', '/tmp', 'repo', 'rm', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	assert.equal(runShim(['--sudo', 'root', 'repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt }).status, 2)
+	const allowedDel = runShim(['repo', 'delete', 'a/b'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_ALLOW_DELETE: '1' })
+	assert.equal(allowedDel.status, 0)
+	assert.ok(allowedDel.stdout.includes('mock-ok:repo delete a/b'))
+
+	// 5) 非 JSON 大输出流式落盘至 0700 专用目录 + 0600 文件 + 首尾摘要 + 保留退出码
+	const offloaded = runShim(['run', 'logs', '1'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
+	assert.equal(offloaded.status, 7, 'shim 必须保留上游退出码')
+	assert.ok(offloaded.stdout.includes('log line 1 '))
+	assert.ok(offloaded.stdout.includes('log line 200 '))
+	assert.ok(offloaded.stdout.includes('已截断'))
+	const savedMatch = /（0600）：([^\s（]+)/.exec(offloaded.stdout)
+	assert.ok(savedMatch, '应输出完整日志落盘路径')
+	const savedLogPath = savedMatch[1]
+	try {
+		assert.ok(savedLogPath.includes('dsh-gt-spool-'), '应落盘到专用 dsh-gt-spool-* 目录')
+		assert.equal(statSync(dirname(savedLogPath)).mode & 0o777, 0o700, 'spool 目录权限应为 0700')
+		assert.equal(statSync(savedLogPath).mode & 0o777, 0o600, '落盘日志权限应为 0600')
+		assert.ok(readFileSync(savedLogPath, 'utf8').includes('log line 100 '))
+	} finally {
+		rmSync(savedLogPath, { force: true })
+	}
+
+	// 6) --json / -q 输出绝不从中间截断破坏 JSON 结构
+	const rawJson = runShim(['api', 'repos/a/b', '--json', 'items'], {
+		DSH_GT_REAL_BIN: mockGt,
+		DSH_GT_MAX_JSON_BYTES: '1024',
+	})
+	assert.equal(rawJson.status, 0)
+	assert.ok(rawJson.stdout.includes('为避免截断破坏 JSON 结构'))
+	const jsonPath = rawJson.stdout.split('\n').find((line) => line.startsWith('/'))
+	assert.ok(jsonPath)
+	try {
+		const parsedJson = JSON.parse(readFileSync(jsonPath, 'utf8'))
+		assert.equal(parsedJson.items.length, 120)
+	} finally {
+		rmSync(jsonPath, { force: true })
+	}
+
+	const rawJqShort = runShim(['-q', '.', 'api', 'repos/a/b'], {
+		DSH_GT_REAL_BIN: mockGt,
+		DSH_GT_MAX_JSON_BYTES: '1024',
+	})
+	assert.equal(rawJqShort.status, 0)
+	assert.ok(rawJqShort.stdout.includes('为避免截断破坏 JSON 结构'), '-q 短参数应按 JSON 模式保护')
+	const jqPath = rawJqShort.stdout.split('\n').find((line) => line.startsWith('/'))
+	assert.ok(jqPath)
+	rmSync(jqPath, { force: true })
+
+	// 6b) JSON 落盘失败时不得输出半截损坏 JSON
+	const badTmpFile = writeTemp('not-a-dir', 'x', 0o600)
+	const jsonSpoolFail = runShim(['api', 'repos/a/b', '--json', 'items'], {
+		DSH_GT_REAL_BIN: mockGt,
+		DSH_GT_MAX_JSON_BYTES: '1024',
+		TMPDIR: badTmpFile,
+	})
+	assert.equal(jsonSpoolFail.status, 0)
+	assert.ok(jsonSpoolFail.stdout.includes('为避免输出截断损坏的 JSON'))
+	assert.equal(jsonSpoolFail.stdout.includes('{"items":'), false, '不得输出截断残缺的 JSON 内容')
+	assert.ok(jsonSpoolFail.stderr.includes('落盘失败'))
+
+	// 7) --raw-full 关闭落盘并被剥离不透传给真实 gt
+	const fullOut = runShim(['run', 'logs', '1', '--raw-full'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
+	assert.equal(fullOut.status, 7)
+	assert.ok(fullOut.stdout.includes('log line 100 '))
+
+	// 8) asyncHash: 篡改二进制后异步校验自动卸载已注册 skill 并告警
+	let asyncDisposed = 0
+	const asyncWarnings = []
+	const asyncCtx = {
+		logger: { warn: (...args) => asyncWarnings.push(args.map(String).join(' ')) },
+		skills: { register: () => () => { asyncDisposed += 1 } },
+	}
+	const asyncBadInfo = writeVersionInfo('gt-async-bad.json', { sha256: '0'.repeat(64) })
+	registerAgentSkill(asyncCtx, {
+		binaryPath: validBinary,
+		versionInfoPath: asyncBadInfo,
+		skillPath: validSkillPath,
+		preamblePath,
+		asyncHash: true,
+	})
+	await new Promise((resolve) => setTimeout(resolve, 60))
+	assert.equal(asyncDisposed, 1, 'asyncHash 校验失败时应自动调用 disposer 卸载 skill')
+	assert.ok(asyncWarnings.some((w) => w.includes('异步 SHA-256 校验失败')))
 } finally {
 	rmSync(tempRoot, { recursive: true, force: true })
 }

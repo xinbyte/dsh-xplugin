@@ -2,6 +2,18 @@
 
 本文件记录 `dsh-gitea-cli` 的版本变更。更早的版本未维护变更日志。
 
+## [0.2.0] - 2026-12-24
+
+### 新增
+
+- 新增薄型运行时包装层 `shim/gt`（不改动上游 `bin/gt` 及其 SHA-256）：自动设置 `GITEA_CLI_NO_UPDATE_NOTIFIER=1`；硬禁 `gt auth token`（即使前置 `-R` 等全局参数，exit 4）；阻止 `-e`/`--editor`/`-w`/`--web`/`--interactive`/`--select`（exit 2）；仅拦截不可逆删除 `repo delete` / `release delete`（含别名 `repo rm` / `release rm`，需 `DSH_GT_ALLOW_DELETE=1`）；对超长 `run logs`/`pr diff`/`api`/`issue view`/`pr view` 非 JSON 输出自动落盘（`0600`）并返回首尾摘要与文件路径句柄（`--json`/`--jq` 绝不从中间截断破坏 JSON 结构）。
+- 新增构建期元数据提取脚本 `scripts/build.mjs`，生成 `lib/skill-meta.json`（供运行时零解析命中）与 `lib/gt-cli-meta.json`（从内置 `gt` 提取全部命令/别名/布尔与带值参数语义，消除跨命令短选项误判与绕过）；导出 `validateGtBinaryAsync()`、`GT_SHIM_DIR`、`GT_SHIM_BINARY`。
+
+### 重构与性能
+
+- 将 `SKILL.md` frontmatter 解析器拆分至独立模块 `lib/frontmatter.js`（`lib/index.js` 保持兼容重导出）。
+- `sha256FileCached` 改为 256 KiB 分块读取（`openSync`/`readSync`/`closeSync`），消除冷启动时 36 MB 瞬时 Buffer 内存峰值。
+
 ## [0.1.4] - 2026-12-24
 
 ### 文档

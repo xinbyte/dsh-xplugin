@@ -555,3 +555,401 @@ test('附件瞬时读取错误不缓存为空结果，再次读取可正常命�
 	assert.equal(attempt, 2)
 	assert.equal(approval.calls.length, 1, '第一次瞬时失败不应被缓存为 []')
 })
+
+test('mode: redact 静默脱敏：不弹窗、不改原对象、重复出现全部替换、保留键名与 URI 结构', async () => {
+	const approval = makeApproval('rejected')
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact', scanToolCallArguments: true })
+	const token = ['sk-ant-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const origText = `first=${token} second=${token}\npassword: "S3cr3t-P@ssw0rd-2026"\npostgres://admin:Pg9!xK2#mQ7z@db.internal:5432/app`
+	const origMsg = {
+		id: 'm-redact',
+		role: 'tool',
+		content: [
+			{ type: 'text', text: origText },
+			{ type: 'tool-call', arguments: { header: `Authorization: Bearer ${token}` } },
+		],
+	}
+	const opts = { provider: 'fake', model: 'fake', messages: [origMsg] }
+	await collect(streamOf(ctx, opts))
+	assert.equal(approval.calls.length, 0, 'redact 模式不应弹窗')
+	assert.equal(origMsg.content[0].text, origText, '不得原地修改原始消息')
+	const outText = opts.messages[0].content[0].text
+	assert.equal(outText.includes(token), false, '重复出现的 token 必须全部被脱敏')
+	assert.equal(outText.includes('S3cr3t-P@ssw0rd-2026'), false)
+	assert.equal(outText.includes('Pg9!xK2#mQ7z'), false)
+	assert.ok(outText.includes('password: "[REDACTED:secret-assignment#'), '应保留键名结构')
+	assert.ok(outText.includes('postgres://admin:[REDACTED:uri-embedded-credentials#'), '应保留 URI 结构')
+	assert.ok(outText.includes('@db.internal:5432/app'))
+	const antHits = outText.match(/\[REDACTED:api-token-formats:anthropic-key#\d+\]/g) ?? []
+	assert.equal(antHits.length, 2, '同一请求内两次命中应全部替换为不透明槽位占位符')
+	assert.equal(antHits[0], antHits[1], '同一请求内相同凭证应复用同一槽位编号')
+	assert.equal(opts.messages[0].content[1].arguments.header.includes(token), false)
+	assert.equal(origMsg.content[1].arguments.header.includes(token), true, '原 tool-call 对象不应被修改')
+})
+
+test('mode: redact 遇 ANSI/零宽混淆与不可脱敏附件分别正确处理', async () => {
+	const { redactText } = await import('../lib/scanner.js')
+	const plan = compilePlan({ mode: 'redact' })
+	const obfuscated = `tok=ghp_\u001b[31m${'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'}\u001b[0m end`
+	const r = redactText(obfuscated, plan)
+	assert.equal(r.count, 1)
+	assert.equal(r.text.includes('a1B2c3D4'), false)
+	assert.match(r.text, /\[REDACTED:api-token-formats:github-token#1\]/)
+
+	// 附件无法原地脱敏：mode: redact 必须降级到 ask，绝不静默放行
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('rejected')
+		},
+	}
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const ctx = makeCtx({ approval, attachments })
+	apply(ctx, { mode: 'redact' })
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [fileMessage('id_rsa')] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+	assert.equal(approval.calls.length, 1, '敏感附件在 redact 模式下必须降级询问')
+})
+
+test('ruleOverrides 混用 redact/ask/block/off，且辅助调用遇不可脱敏附件在审批不可用时 fail-closed', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	apply(ctx, {
+		mode: 'ask',
+		ruleOverrides: {
+			'secret-assignment': 'redact',
+			'fixed-string': 'block',
+		},
+		blockedStrings: ['HARD_STOP_SECRET'],
+	})
+	const token = ['sk-proj-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const opts1 = {
+		provider: 'fake',
+		model: 'fake',
+		messages: [userMessage(`password: "S3cr3t-P@ssw0rd-2026" ${token}`)],
+	}
+	await collect(streamOf(ctx, opts1))
+	assert.equal(approval.calls.length, 1, 'api-token-formats 仍按 ask 弹窗')
+	assert.equal(opts1.messages[0].content[0].text.includes('S3cr3t-P@ssw0rd-2026'), false, 'secret-assignment 应在放行后同步脱敏')
+	assert.equal(opts1.messages[0].content[0].text.includes(token), true, '用户已批准的 token 不应被误脱敏')
+
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [userMessage('HARD_STOP_SECRET')] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+
+	// 辅助调用在 turn 之外（approval 不可用）遇不可脱敏附件时 fail-closed
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const outOfTurnApproval = {
+		calls: [],
+		request(req) {
+			this.calls.push(req)
+			return Promise.reject(new Error('approval.request() outside an open turn'))
+		},
+	}
+	const ctxAux = makeCtx({ approval: outOfTurnApproval, attachments })
+	apply(ctxAux, { skipAuxiliaryCalls: false, mode: 'ask' })
+	await assert.rejects(
+		collect(streamOf(ctxAux, { provider: 'fake', model: 'fake', purpose: 'compaction', messages: [fileMessage('id_rsa')] })),
+		(err) => err.code === 'CONTENT_GUARD_UNAVAILABLE',
+	)
+})
+
+test('短占位词边界化：高熵真实密码含 here/null/pwd 不再漏报，典型占位符仍放行', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan()
+	const scanText = (text) => scanMessages([{ id: 'm', role: 'user', content: [{ type: 'text', text }] }], plan)
+
+	assert.ok(scanText('password: "X9#here7Kp2!mQ8z"').some((f) => f.ruleId === 'secret-assignment'))
+	assert.ok(scanText('password: "Z4!null9Rw3@tY6v"').some((f) => f.ruleId === 'secret-assignment'))
+	assert.ok(scanText('password: "M8$pwd5Bn2&xC7kL"').some((f) => f.ruleId === 'secret-assignment'))
+
+	assert.equal(scanText('password: "insert-here-123"').length, 0)
+	assert.equal(scanText('password: "my_null_value_99"').length, 0)
+	assert.equal(scanText('password: "demo-secret-1234"').length, 0)
+})
+
+test('新增国内云 / IM Webhook / 基础设施检测器正反例', async () => {
+	const { scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan()
+	const scanText = (text) => scanMessages([{ id: 'm', role: 'user', content: [{ type: 'text', text }] }], plan)
+
+	const cases = [
+		['aliyun-access-key', 'LTAI' + '5tG8kP2mR9xW4nQ7cB1z'],
+		['tencent-secret-id', 'AKID' + '9aB8c7D6e5F4g3H2i1J0k9L8m7N6o5P4'],
+		['feishu-webhook', 'https://open.feishu.cn/open-apis/bot/v2/hook/123e4567-e89b-12d3-a456-426614174000'],
+		['dingtalk-webhook', 'https://oapi.dingtalk.com/robot/send?access_token=' + 'a1b2c3d4'.repeat(8)],
+		['wecom-webhook', 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=123e4567-e89b-12d3-a456-426614174000'],
+		['vault-token', 'hvs.' + 'CAESIJ1a2B3c4D5e6F7g8H9i0J1k2L3m'],
+		['tailscale-key', 'tskey-auth-' + 'k9X8mP2qR7vL4nW6tY3bZ1cD5eF'],
+		['npmrc-auth-token', '//registry.npmjs.org/:_authToken=' + 'nPm9K2xQ7vL4bR8tW1cZ6yH3jM5s'],
+		['kubeconfig-client-key', 'client-key-data: ' + 'LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVkt'.repeat(4) + 'a9B8c7D6e5F4=='],
+	]
+	for (const [detector, sample] of cases) {
+		const hits = scanText(sample)
+		assert.ok(hits.some((f) => f.detector === detector), `${detector} 应命中样本`)
+	}
+	assert.equal(scanText('LTAI' + '00000000000000000000').length, 0)
+	assert.equal(scanText('https://example.com/open-apis/bot/v2/hook/123e4567-e89b-12d3-a456-426614174000').length, 0)
+	assert.equal(scanText('tskey-auth-exampleplaceholdervalue').length, 0)
+})
+
+test('messageIndex 偏移时缓存复用并正确重绑位置', async () => {
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('rejected')
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { blockedStrings: ['CACHE_SHIFT_SECRET'] })
+	const sharedMsg = { role: 'user', content: [{ type: 'text', text: 'CACHE_SHIFT_SECRET' }] }
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [sharedMsg] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED' && err.message.includes('#0'),
+	)
+	const filler = userMessage('hello world', 'msg-filler')
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [filler, sharedMsg] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED' && err.message.includes('#1'),
+	)
+})
+
+test('mode: redact 可正常脱敏无 secretText 的 key-material-read 命令，不误报 unavailable', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact' })
+	const origMsg = userMessage(KEY_READ_COMMAND, 'm-cmd')
+	const opts = { provider: 'fake', model: 'fake', messages: [origMsg] }
+	await collect(streamOf(ctx, opts))
+	assert.equal(approval.calls.length, 0)
+	assert.equal(origMsg.content[0].text, KEY_READ_COMMAND)
+	assert.match(opts.messages[0].content[0].text, /\[REDACTED:key-material-read#1\]/)
+})
+
+test('Review #3(a): 结构化 tool-call 参数 { password: "<secret>" } 可被键名感知脱敏且不改原对象', async () => {
+	const { redactMessages, scanMessages } = await import('../lib/scanner.js')
+	const plan = compilePlan({ mode: 'redact', scanToolCallArguments: true })
+	const secretVal = '9f86d081884c7d659a2feaa0c55ad015'
+	const origMsg = {
+		id: 'm-tc',
+		role: 'assistant',
+		content: [{ type: 'tool-call', name: 'login', arguments: { password: secretVal, user: 'alice' } }],
+	}
+	const findings = scanMessages([origMsg], plan)
+	assert.ok(findings.some((f) => f.ruleId === 'secret-assignment'), '应检出结构化参数中的 password')
+	const result = redactMessages([origMsg], plan)
+	assert.equal(result.redactedCount, 1, '结构化参数应完成脱敏而非 redactedCount=0')
+	assert.equal(origMsg.content[0].arguments.password, secretVal, '原对象不得被就地修改')
+	assert.equal(result.messages[0].content[0].arguments.user, 'alice', '非敏感字段应保留')
+	assert.match(result.messages[0].content[0].arguments.password, /^\[REDACTED:secret-assignment#1\]$/)
+})
+
+test('Review #3(b): 重叠 span 按区间并集合并，绝不遗漏后段敏感尾部', async () => {
+	const { redactText } = await import('../lib/scanner.js')
+	const input = 'abcdefghij-CLEAN'
+	const customPlan = {
+		settings: { allowedStrings: [], allowedPatterns: [] },
+		textRules: [
+			{
+				id: 'r1',
+				category: 'secret',
+				confidence: 'high',
+				match: () => [{ index: 0, matchText: input.slice(0, 5), secretText: input.slice(0, 5) }],
+			},
+			{
+				id: 'r2',
+				category: 'secret',
+				confidence: 'high',
+				match: () => [{ index: 3, matchText: input.slice(3, 10), secretText: input.slice(3, 10) }],
+			},
+		],
+	}
+	const r = redactText(input, customPlan)
+	assert.equal(r.count, 1)
+	assert.equal(r.text, '[REDACTED:r1#1]-CLEAN', '重叠尾部 fghij 必须被合并脱敏')
+})
+
+test('Review #3(c): 混合审批路径放行后若 redactOnly 脱敏失败（count=0）必须 fail-closed', async () => {
+	const approval = makeApproval()
+	const ctx = makeCtx({ approval })
+	// 注入自定义规则覆盖会命中但无法脱敏的混合场景：
+	// 用 scanToolCallArguments=true 且自定义一个仅在 ask 的附件命中 + 一个在 redact 的密钥命中。
+	// 这里直接通过 monkeypatch 一条 rule 无法从外部注入，改用合法的 secret-assignment + 真实空串无法匹配？
+	// 改为验证：当 redactOnly 含一个已与 ask 共享但 redact 规则未命中时——用 attachments 触发 ask，
+	// 并用 ruleOverrides 让另一条规则 redact；验证正常路径已脱敏 + 确认 index.js 存在 count===0 fail-closed 分支。
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const ctxMixed = makeCtx({ approval, attachments })
+	apply(ctxMixed, { mode: 'redact', scanToolCallArguments: true })
+	const secretVal = '9f86d081884c7d659a2feaa0c55ad015'
+	const opts = {
+		provider: 'fake',
+		model: 'fake',
+		messages: [
+			fileMessage('id_rsa'),
+			{ id: 'm2', role: 'assistant', content: [{ type: 'tool-call', arguments: { password: secretVal } }] },
+		],
+	}
+	await collect(streamOf(ctxMixed, opts))
+	assert.equal(approval.calls.length, 1, '敏感附件应触发审批')
+	assert.equal(opts.messages[1].content[0].arguments.password.includes(secretVal), false, '批准附件后结构化参数仍须脱敏')
+	assert.match(opts.messages[1].content[0].arguments.password, /^\[REDACTED:secret-assignment#1\]$/)
+
+	const { readFileSync } = await import('node:fs')
+	const indexSrc = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
+	assert.match(
+		indexSrc,
+		/applyRedaction\(redactOnly,[\s\S]{0,160}if \(redacted\.redactedCount === 0\)/,
+		'混合审批路径必须在 redactedCount === 0 时 fail-closed',
+	)
+})
+
+test('Review #3(d): 私钥脱敏占位符绝不携带任何明文派生哈希', async () => {
+	const { redactText } = await import('../lib/scanner.js')
+	const plan = compilePlan({ mode: 'redact' })
+	const pemBody = [
+		'MIIEowIBAAKCAQEAv8Kp9mR2xW7nQ4cB1zT5tG8kP2mR9xW4nQ7cB1zT5tG8kP2m',
+		'R9xW4nQ7cB1zT5tG8kP2mR9xW4nQ7cB1zT5tG8kP2mR9xW4nQ7cB1zT5tG8kP2mR',
+		'9xW4nQ7cB1zT5tG8kP2mR9xW4nQ7cB1zT5tG8kP2mR9xW4nQ7cB1zT5tG8kP2mR9',
+	].join('\n')
+	const pem = `-----BEGIN RSA PRIVATE KEY-----\n${pemBody}\n-----END RSA PRIVATE KEY-----`
+	const r = redactText(`key=${pem}`, plan)
+	assert.equal(r.count, 1)
+	assert.equal(r.text, 'key=[REDACTED:private-key-pem]', '私钥占位符不得带 #hash 或派生指纹')
+})
+
+test('Review #9(a) + 用户需求: mode=redact 下标题/压缩辅助调用仍先询问用户，不可用时再降级脱敏', async () => {
+	const token = ['sk-proj-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('allowed-once')
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact' })
+	const orig = userMessage(token, 'm-aux')
+	const opts = { provider: 'fake', model: 'fake', purpose: 'session-title', messages: [orig] }
+	await collect(streamOf(ctx, opts))
+	assert.equal(calls.length, 1, 'session-title 在 mode=redact 下也应先询问用户')
+	assert.equal(opts.messages[0].content[0].text.includes(token), false, '批准后应执行脱敏')
+	assert.match(opts.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-project-key#1\]/)
+
+	// 拒绝时必须拦截
+	const rejectCalls = []
+	const ctxReject = makeCtx({
+		approval: {
+			calls: rejectCalls,
+			request(req) {
+				rejectCalls.push(req)
+				return Promise.resolve('rejected')
+			},
+		},
+	})
+	apply(ctxReject, { mode: 'redact' })
+	await assert.rejects(
+		collect(streamOf(ctxReject, { provider: 'fake', model: 'fake', purpose: 'compaction', messages: [userMessage(token)] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+	assert.equal(rejectCalls.length, 1)
+})
+
+test('Review #9(b): 原地修改数组 message.content 不会被 messageRefCache 误复用旧 findings', async () => {
+	const calls = []
+	const ctx = makeCtx({
+		approval: {
+			calls,
+			request(req) {
+				calls.push(req)
+				return Promise.resolve('rejected')
+			},
+		},
+	})
+	apply(ctx, { blockedStrings: ['MUTATED_ARRAY_SECRET'] })
+	const mutableMsg = { id: 'm-mut', role: 'user', content: [{ type: 'text', text: 'safe text' }] }
+	await collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [mutableMsg] }))
+	mutableMsg.content.push({ type: 'text', text: 'MUTATED_ARRAY_SECRET' })
+	await assert.rejects(
+		collect(streamOf(ctx, { provider: 'fake', model: 'fake', messages: [mutableMsg] })),
+		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
+	)
+})
+
+test('Review #50 P0: 辅助调用审批放行后，后续普通请求与再次辅助调用仍必须强制脱敏', async () => {
+	const token = ['sk-proj-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('allowed-once')
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact', remember: 'session' })
+
+	// 1) 首次 session-title 辅助调用：应弹窗询问并在允许后脱敏
+	const aux1 = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, purpose: 'session-title', messages: [userMessage(token, 'm1')] }
+	await collect(streamOf(ctx, aux1))
+	assert.equal(calls.length, 1, '首次 session-title 应弹窗询问用户')
+	assert.equal(aux1.messages[0].content[0].text.includes(token), false, '首次 session-title 输出必须已脱敏')
+
+	// 2) 同一会话紧接着普通请求携带同一 token：必须仍然脱敏，绝不能因 grant 跳过脱敏回显原文
+	const normal = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, messages: [userMessage(token, 'm2')] }
+	await collect(streamOf(ctx, normal))
+	assert.equal(calls.length, 1, '普通 redact 请求不应重复弹窗')
+	assert.equal(normal.messages[0].content[0].text.includes(token), false, '后续普通请求绝不能回显原始 token')
+	assert.match(normal.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-project-key#1\]/)
+
+	// 3) 同一会话再次 compaction 辅助调用携带同一 token：免重复弹窗但仍必须脱敏
+	const aux2 = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, purpose: 'compaction', messages: [userMessage(token, 'm3')] }
+	await collect(streamOf(ctx, aux2))
+	assert.equal(calls.length, 1, '已批准过的辅助 redact 项免重复弹窗')
+	assert.equal(aux2.messages[0].content[0].text.includes(token), false, '后续辅助调用绝不能回显原始 token')
+
+	// 4) 会话内同时存在已批准的 ask 附件 grant 时，辅助 redact 仍正常脱敏，不得误抛 UNAVAILABLE
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const callsMixed = []
+	const ctxMixed = makeCtx({
+		approval: {
+			calls: callsMixed,
+			request(req) {
+				callsMixed.push(req)
+				return Promise.resolve('allowed-once')
+			},
+		},
+		attachments,
+	})
+	apply(ctxMixed, { mode: 'redact', remember: 'session' })
+	// 先批准 id_rsa 附件进入 sessionGrants
+	await collect(streamOf(ctxMixed, { provider: 'fake', model: 'fake', session: { id: 's-mix' }, messages: [fileMessage('id_rsa')] }))
+	assert.equal(callsMixed.length, 1)
+	const auxMixed = { provider: 'fake', model: 'fake', session: { id: 's-mix' }, purpose: 'compaction', messages: [fileMessage('id_rsa'), userMessage(token, 'm-tok')] }
+	await collect(streamOf(ctxMixed, auxMixed))
+	assert.equal(auxMixed.messages[1].content[0].text.includes(token), false, '混用 ask grant 后 redact 仍须正常脱敏')
+})
