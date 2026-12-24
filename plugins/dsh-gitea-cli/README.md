@@ -2,6 +2,16 @@
 
 向 Agent 注入官方 gitea-cli 的 `gt` Skill（含 references），并在插件包内附带官方 `gt` 二进制，免去用户自行安装。
 
+## 更新说明
+
+当前版本 `0.1.4` 随包附带 [CHANGELOG.md](CHANGELOG.md)，无运行时行为变更。`0.1.3` 的主要变更：
+
+- 启动校验增加运行时平台/架构检查（`platform-mismatch`）与 SHA-256 stat 缓存。
+- frontmatter 支持块标量头行内注释，并容错跳过未知可选顶层字段。
+- `PLUGIN.md` 版本号动态渲染，首个 bash 代码块不再强制每轮执行 `gt --version`。
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 包内二进制
 
 | 项 | 值 |
@@ -84,7 +94,7 @@ gt auth login --host https://gitea.example.org
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-gitea-cli@0.1.3
+dsh plugin --profile web add dsh-gitea-cli@0.1.4
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-gitea-cli`。包只支持 Linux x64。

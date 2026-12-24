@@ -4,6 +4,16 @@
 
 启用插件时还会注册一个 runtime skill `ssh-agent-discovery`：它提供扫描本机正在运行的 ssh-agent、验证并提取可用 `SSH_AUTH_SOCK` 的脚本。插件停用后 skill 随之移除。
 
+## 更新说明
+
+当前版本 `0.5.5` 随包附带 [CHANGELOG.md](CHANGELOG.md)，无运行时行为变更。`0.5.4` 的主要变更：
+
+- 修复配置表单 4 处状态机/并发问题，新增 `retryLatest()`。
+- `forceConfigPath` 与 `sshConfigPath`/别名表联动，路径校验与转义收紧，支持 `Host=`/`Include=`/引号。
+- `ssh-agent-discovery` 脚本加固；`rules.md` 增加授权来源约束与 `git`/`gt` 协同说明。
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 配置
 
 | 项 | 默认 | 说明 |
@@ -57,7 +67,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-ssh-key-guard@0.5.4
+dsh plugin --profile web add dsh-ssh-key-guard@0.5.5
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-ssh-key-guard`。

@@ -17,10 +17,10 @@
 
 | 包名 | 当前 latest | npm 官方源 |
 |---|---|---|
-| `dsh-content-guard` | 0.6.0 | 已发布 |
-| `dsh-gitea-cli` | 0.1.3 | 已发布 |
-| `dsh-ssh-key-guard` | 0.5.4 | 已发布 |
-| `dsh-terminal-appearance` | 0.1.5 | 已发布 |
+| `dsh-content-guard` | 0.6.1 | 已发布（随包附带 CHANGELOG） |
+| `dsh-gitea-cli` | 0.1.4 | 已发布（随包附带 CHANGELOG） |
+| `dsh-ssh-key-guard` | 0.5.5 | 已发布（随包附带 CHANGELOG） |
+| `dsh-terminal-appearance` | 0.1.6 | 已发布（随包附带 CHANGELOG） |
 
 四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
@@ -52,7 +52,7 @@
 ```bash
 cd <repo-root>
 
-npm run check                 # 版本一致性与敏感信息扫描
+npm run check                 # 版本/CHANGELOG 一致性与敏感信息扫描
 npm run build                 # 重新生成 dist/*.tgz 与 manifest.json
 node scripts/publish-npmjs.mjs --dry-run   # 预检包名/版本 + npm 打包校验
 ```
@@ -64,7 +64,9 @@ node scripts/publish-npmjs.mjs --dry-run   # 预检包名/版本 + npm 打包校
 - 不发起真正的发布请求。
 
 npm 不允许覆盖已发布的版本，所以每次发布前先把对应插件的
-`package.json` 的 `version` 加一（并同步 README 的版本表），再 `npm run build`。
+`package.json` 的 `version` 加一（并同步 README 的版本表），在 `CHANGELOG.md`
+补充当前版本章节（并确认 `files` 包含 `CHANGELOG.md`），再 `npm run build`。
+`npm run check` 会校验版本表、CHANGELOG 章节与打包清单是否一致。
 
 ## 3. 发布
 
@@ -96,14 +98,14 @@ node scripts/publish-npmjs.mjs
 如果只想手工发：
 
 ```bash
-npm publish ./dist/dsh-content-guard-0.6.0.tgz --registry https://registry.npmjs.org --access public
+npm publish ./dist/dsh-content-guard-0.6.1.tgz --registry https://registry.npmjs.org --access public
 ```
 
 ## 4. 发布后验证
 
 ```bash
 npm view dsh-content-guard version --registry https://registry.npmjs.org
-npm view dsh-content-guard@0.6.0 dsh --json --registry https://registry.npmjs.org
+npm view dsh-content-guard@0.6.1 dsh --json --registry https://registry.npmjs.org
 ```
 
 - 包页面：<https://www.npmjs.com/package/dsh-content-guard>
@@ -115,7 +117,7 @@ npm view dsh-content-guard@0.6.0 dsh --json --registry https://registry.npmjs.or
 npm 官方源是默认源，直接按包名安装即可：
 
 ```bash
-dsh plugin --profile web add dsh-content-guard@0.6.0
+dsh plugin --profile web add dsh-content-guard@0.6.1
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名。
