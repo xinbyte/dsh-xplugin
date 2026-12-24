@@ -81,14 +81,34 @@ const COMMAND_VALUE_FLAGS = new Set([
 	'--file',
 ])
 
-function takesNextValue(arg, positionals) {
-	if (GLOBAL_VALUE_FLAGS.has(arg) || COMMAND_VALUE_FLAGS.has(arg)) return true
-	if (arg === '-a') {
-		const cmd1 = (positionals[0] ?? '').toLowerCase()
-		const cmd2 = (positionals[1] ?? '').toLowerCase()
+// 基于内置 gt 2.1.0 全量 `--help` 核对：区分 `-e`/`-w` 是筛选/排除带值参数还是交互 `--editor`/`--web`
+const VALUE_E_COMMANDS = new Set(['run list', 'run ls', 'pr diff', 'commit diff'])
+const VALUE_W_COMMANDS = new Set(['run list', 'run ls'])
+const NON_WEB_W_COMMANDS = new Set(['browse'])
+
+function commandPairOf(positionals) {
+	const cmd1 = (positionals[0] ?? '').toLowerCase()
+	const cmd2 = (positionals[1] ?? '').toLowerCase()
+	const pair = cmd2 ? `${cmd1} ${cmd2}` : cmd1
+	return { cmd1, cmd2, pair }
+}
+
+function takesNextValue(flag, positionals) {
+	if (GLOBAL_VALUE_FLAGS.has(flag) || COMMAND_VALUE_FLAGS.has(flag)) return true
+	const { pair } = commandPairOf(positionals)
+	if (flag === '-a') {
 		// `gt pr review -a` 表示布尔 `--approve`，而 `gt issue create -a <user>` 表示 `--assignee`
-		return !(cmd1 === 'pr' && cmd2 === 'review')
+		return pair !== 'pr review'
 	}
+	if (flag === '-e') return VALUE_E_COMMANDS.has(pair)
+	if (flag === '-w') return VALUE_W_COMMANDS.has(pair)
+	return false
+}
+
+function isInteractiveShortChar(ch, positionals) {
+	const { cmd1, pair } = commandPairOf(positionals)
+	if (ch === 'e') return !VALUE_E_COMMANDS.has(pair)
+	if (ch === 'w') return !VALUE_W_COMMANDS.has(pair) && !NON_WEB_W_COMMANDS.has(cmd1)
 	return false
 }
 
@@ -131,25 +151,46 @@ function extractPolicyInfo(rawArgs) {
 		const isFlag = arg.startsWith('-') && arg !== '-'
 
 		if (isFlag) {
-			if (
-				flagName === '-e' ||
-				flagName === '--editor' ||
-				flagName === '--web' ||
-				flagName === '-w' ||
-				flagName === '--interactive'
-			) {
-				hasInteractiveFlag = true
+			const isShortCluster = !arg.startsWith('--') && eqIdx < 0 && arg.length > 2 && /^-[A-Za-z]/.test(arg)
+			if (isShortCluster) {
+				const chars = arg.slice(1)
+				let consumeNext = false
+				for (let idx = 0; idx < chars.length; idx += 1) {
+					const ch = chars[idx]
+					const shortFlag = `-${ch}`
+					if (ch === 'q') {
+						hasJsonOrJq = true
+						break
+					}
+					if (takesNextValue(shortFlag, positionals)) {
+						// 若带值短参数处于组合末尾且没有内联值，消费下一个 argv；否则余下字符都是它的值
+						if (idx === chars.length - 1) consumeNext = true
+						break
+					}
+					if (isInteractiveShortChar(ch, positionals)) {
+						hasInteractiveFlag = true
+					}
+				}
+				forwardedArgs.push(arg)
+				if (consumeNext && i + 1 < rawArgs.length) {
+					i += 1
+					forwardedArgs.push(rawArgs[i])
+				}
+				continue
 			}
-			if (
-				flagName === '--json' ||
-				flagName === '--jq' ||
-				flagName === '-q' ||
-				(arg.startsWith('-q') && arg.length > 2)
-			) {
+
+			if (flagName === '--editor' || flagName === '--web' || flagName === '--interactive') {
+				hasInteractiveFlag = true
+			} else if (flagName === '-e' || flagName === '-w') {
+				if (isInteractiveShortChar(flagName[1], positionals)) {
+					hasInteractiveFlag = true
+				}
+			}
+			if (flagName === '--json' || flagName === '--jq' || flagName === '-q') {
 				hasJsonOrJq = true
 			}
 			forwardedArgs.push(arg)
-			if (eqIdx < 0 && takesNextValue(arg, positionals) && i + 1 < rawArgs.length) {
+			if (eqIdx < 0 && takesNextValue(flagName, positionals) && i + 1 < rawArgs.length) {
 				i += 1
 				forwardedArgs.push(rawArgs[i])
 			}
@@ -159,10 +200,7 @@ function extractPolicyInfo(rawArgs) {
 		positionals.push(arg)
 	}
 
-	const cmd1 = (positionals[0] ?? '').toLowerCase()
-	const cmd2 = (positionals[1] ?? '').toLowerCase()
-	const pair = cmd2 ? `${cmd1} ${cmd2}` : cmd1
-
+	const { cmd1, cmd2, pair } = commandPairOf(positionals)
 	return { cmd1, cmd2, pair, forwardedArgs, rawFull, hasJsonOrJq, hasInteractiveFlag }
 }
 
@@ -405,6 +443,13 @@ function main() {
 
 		if (spool === null) {
 			if (boundedFallback) {
+				if (info.hasJsonOrJq) {
+					process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），已省略超限 JSON 避免破坏结构。\n`)
+					finish(
+						`[dsh-gitea-cli] JSON 输出共 ${totalBytes} 字节（超过上限 ${maxBytes} 字节），但落盘失败（${spoolError.message}）；为避免输出截断损坏的 JSON，已省略残缺内容。请设置 TMPDIR 指向可用磁盘、缩小 --json 字段范围或加 --raw-full。\n`,
+					)
+					return
+				}
 				const { headLines, tailLines, totalLines } = preview.finalize()
 				const omitted = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
 				process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），已降级为有界首尾预览。\n`)
