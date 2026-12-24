@@ -62,14 +62,12 @@ const COMMAND_VALUE_FLAGS = new Set([
 	'--data',
 	'-l',
 	'--label',
-	'-a',
 	'--assignee',
 	'-B',
 	'--base',
 	'--head',
 	'-o',
 	'--output',
-	'--comment',
 	'--name',
 	'--tag',
 	'--target',
@@ -82,6 +80,17 @@ const COMMAND_VALUE_FLAGS = new Set([
 	'--input',
 	'--file',
 ])
+
+function takesNextValue(arg, positionals) {
+	if (GLOBAL_VALUE_FLAGS.has(arg) || COMMAND_VALUE_FLAGS.has(arg)) return true
+	if (arg === '-a') {
+		const cmd1 = (positionals[0] ?? '').toLowerCase()
+		const cmd2 = (positionals[1] ?? '').toLowerCase()
+		// `gt pr review -a` 表示布尔 `--approve`，而 `gt issue create -a <user>` 表示 `--assignee`
+		return !(cmd1 === 'pr' && cmd2 === 'review')
+	}
+	return false
+}
 
 const OFFLOAD_COMMANDS = new Set([
 	'run logs',
@@ -98,6 +107,7 @@ const TAIL_LINES = 80
 const MAX_TRACKED_LINE_CHARS = 64 * 1024
 const SPOOL_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const SPOOL_MAX_FILES = 32
+const SPOOL_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 
 function extractPolicyInfo(rawArgs) {
 	const positionals = []
@@ -121,7 +131,13 @@ function extractPolicyInfo(rawArgs) {
 		const isFlag = arg.startsWith('-') && arg !== '-'
 
 		if (isFlag) {
-			if (flagName === '--editor' || flagName === '--web' || flagName === '-w' || flagName === '--interactive') {
+			if (
+				flagName === '-e' ||
+				flagName === '--editor' ||
+				flagName === '--web' ||
+				flagName === '-w' ||
+				flagName === '--interactive'
+			) {
 				hasInteractiveFlag = true
 			}
 			if (
@@ -133,7 +149,7 @@ function extractPolicyInfo(rawArgs) {
 				hasJsonOrJq = true
 			}
 			forwardedArgs.push(arg)
-			if (eqIdx < 0 && (GLOBAL_VALUE_FLAGS.has(arg) || COMMAND_VALUE_FLAGS.has(arg)) && i + 1 < rawArgs.length) {
+			if (eqIdx < 0 && takesNextValue(arg, positionals) && i + 1 < rawArgs.length) {
 				i += 1
 				forwardedArgs.push(rawArgs[i])
 			}
@@ -183,6 +199,7 @@ function pruneSpoolDir(dir) {
 	try {
 		const now = Date.now()
 		const entries = []
+		let totalBytes = 0
 		for (const name of readdirSync(dir)) {
 			if (!name.startsWith('dsh-gt-output-') || !name.endsWith('.log')) continue
 			const full = join(dir, name)
@@ -193,20 +210,22 @@ function pruneSpoolDir(dir) {
 					unlinkSync(full)
 					continue
 				}
-				entries.push({ full, mtimeMs: st.mtimeMs })
+				entries.push({ full, mtimeMs: st.mtimeMs, size: st.size })
+				totalBytes += st.size
 			} catch {
 				// ignore transient file races
 			}
 		}
-		if (entries.length >= SPOOL_MAX_FILES) {
-			entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
-			const removeCount = entries.length - SPOOL_MAX_FILES + 1
-			for (let i = 0; i < removeCount; i += 1) {
-				try {
-					unlinkSync(entries[i].full)
-				} catch {
-					// ignore cleanup errors
-				}
+		entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+		let remainingCount = entries.length
+		for (const entry of entries) {
+			if (remainingCount < SPOOL_MAX_FILES && totalBytes < SPOOL_MAX_TOTAL_BYTES) break
+			try {
+				unlinkSync(entry.full)
+				remainingCount -= 1
+				totalBytes -= entry.size
+			} catch {
+				// ignore cleanup errors
 			}
 		}
 	} catch {
@@ -270,7 +289,7 @@ function main() {
 	// 2) 阻止交互式编辑器 / 浏览器弹窗卡死
 	if (info.hasInteractiveFlag && process.env.DSH_GT_ALLOW_INTERACTIVE !== '1') {
 		process.stderr.write(
-			'dsh-gitea-cli shim: 已阻止 `--editor` / `--web` / `--interactive` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
+			'dsh-gitea-cli shim: 已阻止 `-e` / `--editor` / `-w` / `--web` / `--interactive` 交互参数。请改用非交互参数（如 `--body-file -` 与 `--no-input`）；如确需放行请显式设置 `DSH_GT_ALLOW_INTERACTIVE=1`。\n',
 		)
 		process.exit(2)
 	}
@@ -310,8 +329,16 @@ function main() {
 	let chunks = []
 	let totalBytes = 0
 	let spool = null
-	const preview = info.hasJsonOrJq ? null : createLinePreviewTracker()
+	let preview = info.hasJsonOrJq ? null : createLinePreviewTracker()
 	let spoolError = null
+	let boundedFallback = false
+
+	const switchToBoundedFallback = () => {
+		boundedFallback = true
+		if (preview === null) preview = createLinePreviewTracker()
+		for (const prev of chunks) preview.pushBuffer(prev)
+		chunks = []
+	}
 
 	const ensureStreaming = () => {
 		if (spool !== null || spoolError !== null) return
@@ -332,6 +359,8 @@ function main() {
 				}
 				spool = null
 			}
+			// 落盘失败时切换为有界首尾预览，避免在内存中继续无限缓冲超大 stdout。
+			switchToBoundedFallback()
 		}
 	}
 
@@ -344,6 +373,10 @@ function main() {
 			} catch (error) {
 				spoolError = error
 			}
+			return
+		}
+		if (boundedFallback) {
+			preview?.pushBuffer(chunk)
 			return
 		}
 		chunks.push(chunk)
@@ -371,11 +404,23 @@ function main() {
 		}
 
 		if (spool === null) {
-			const full = Buffer.concat(chunks, totalBytes)
-			if (spoolError !== null) {
-				process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），直接输出原始结果。\n`)
+			if (boundedFallback) {
+				const { headLines, tailLines, totalLines } = preview.finalize()
+				const omitted = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
+				process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），已降级为有界首尾预览。\n`)
+				finish(
+					[
+						headLines.join('\n'),
+						'',
+						`... [dsh-gitea-cli] 落盘失败且输出超限，已截断 ${omitted} 行（总计 ${totalLines} 行 / ${totalBytes} 字节）；可设置 TMPDIR 指向更大磁盘或加 --raw-full ...`,
+						'',
+						tailLines.join('\n'),
+						'',
+					].join('\n'),
+				)
+				return
 			}
-			finish(full)
+			finish(Buffer.concat(chunks, totalBytes))
 			return
 		}
 

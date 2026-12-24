@@ -42,7 +42,7 @@
 
 插件在 Node 侧用 `node:net` 发送 `SSH_AGENTC_REQUEST_IDENTITIES`（5 字节）探测本机活跃 socket（Linux `/proc` + `XDG_RUNTIME_DIR` + `~/.ssh/agent` + `/tmp/ssh-*`，macOS `launchd` `Listeners`），优先选有密钥的 socket，并通过「临时软链 + `rename`」原子维护：
 
-- 优先 `$XDG_RUNTIME_DIR/dsh-ssh-agent.sock`
+- 优先 `$XDG_RUNTIME_DIR/dsh-ssh-key-guard/agent.sock`
 - 回退 `$TMPDIR/dsh-ssh-agent-<uid>/agent.sock`（目录权限 `0700`，绝不写入 `~/.ssh/`）
 
 配置 `forceConfigPath` 后：

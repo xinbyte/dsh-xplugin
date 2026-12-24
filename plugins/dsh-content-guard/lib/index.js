@@ -101,8 +101,11 @@ export function apply(ctx, config = {}) {
 		settings,
 		plan,
 
-		// sessionId -> Set<findingPermissionKey>
+		// sessionId -> Set<findingPermissionKey> (ask / unredactable findings ONLY)
 		permissions: new Map(),
+
+		// sessionId -> Set<findingPermissionKey> (auxiliary redact-approval dedupe; NEVER skips redaction)
+		auxRedactApprovals: new Map(),
 
 		// `${sessionId}\0${fingerprint}` -> Promise<'allowed-once' | ...>
 		inflightApprovals: new Map(),
@@ -120,12 +123,17 @@ export function apply(ctx, config = {}) {
 
 	ctx.on('session/disposed', (session) => {
 		const sessionId = typeof session === 'string' ? session : String(session?.id ?? '')
-		if (sessionId !== '') state.permissions.delete(sessionId)
+		if (sessionId !== '') {
+			state.permissions.delete(sessionId)
+			state.auxRedactApprovals.delete(sessionId)
+		}
 	})
 
 	ctx.on('session/event', (session, event) => {
 		if (settings.remember !== 'turn' || event?.type !== 'turn/end') return
-		state.permissions.delete(String(session?.id ?? ''))
+		const sessionId = String(session?.id ?? '')
+		state.permissions.delete(sessionId)
+		state.auxRedactApprovals.delete(sessionId)
 	})
 }
 
@@ -278,12 +286,20 @@ export async function inspectRequest(ctx, state, options) {
 	})
 	if (kept.length === 0) return
 
+	const isFileFinding = (finding) =>
+		finding?.where?.kind === 'file-name' || finding?.where?.kind === 'file-content'
+
+	const isRedactTextFinding = (finding) =>
+		resolveRuleAction(settings, finding.ruleId) === 'redact' && !isFileFinding(finding)
+
 	const deduped = dedupeFindings(kept)
 	const sessionId = resolveSessionId(options, ctx)
 	const canRemember = settings.remember !== 'never' && sessionId !== 'agentless'
 	const sessionGrants = canRemember ? state.permissions.get(sessionId) : undefined
+	const auxApprovals = canRemember ? state.auxRedactApprovals?.get(sessionId) : undefined
+	// sessionGrants 仅用于豁免 ask / 不可脱敏命中；action 为 redact 的文本命中必须始终经过脱敏链路，绝不跳过。
 	const unapproved = sessionGrants
-		? deduped.filter((finding) => !sessionGrants.has(findingPermissionKey(finding)))
+		? deduped.filter((finding) => isRedactTextFinding(finding) || !sessionGrants.has(findingPermissionKey(finding)))
 		: deduped
 
 	if (unapproved.length === 0) {
@@ -292,9 +308,6 @@ export async function inspectRequest(ctx, state, options) {
 	}
 
 	const seconds = Math.round(settings.timeoutMs / 1000)
-
-	const isFileFinding = (finding) =>
-		finding?.where?.kind === 'file-name' || finding?.where?.kind === 'file-content'
 
 	const blocking = unapproved.filter((finding) => resolveRuleAction(settings, finding.ruleId) === 'block')
 	if (blocking.length > 0) {
@@ -306,10 +319,7 @@ export async function inspectRequest(ctx, state, options) {
 		const targetKeys = new Set(targetFindings.map((finding) => findingPermissionKey(finding)))
 		const result = redactMessages(messages, plan, {
 			shouldRedactRule: (ruleId) => targetRuleIds.has(ruleId),
-			shouldRedactFinding: (finding) => {
-				if (sessionGrants && sessionGrants.has(findingPermissionKey(finding))) return false
-				return targetKeys.has(findingPermissionKey(finding))
-			},
+			shouldRedactFinding: (finding) => targetKeys.has(findingPermissionKey(finding)),
 		})
 		if (result.redactedCount > 0) {
 			options.messages = result.messages
@@ -319,6 +329,28 @@ export async function inspectRequest(ctx, state, options) {
 			)
 		}
 		return result
+	}
+
+	const recordGrants = (map, targetFindings) => {
+		if (!map || targetFindings.length === 0) return
+		let grants = map.get(sessionId)
+		if (!grants) {
+			grants = new Set()
+			map.set(sessionId, grants)
+		} else {
+			touch(map, sessionId)
+		}
+		for (const finding of targetFindings) {
+			const key = findingPermissionKey(finding)
+			if (grants.has(key)) grants.delete(key)
+			grants.add(key)
+			while (grants.size > SESSION_GRANT_LIMIT) {
+				const oldest = grants.values().next()
+				if (oldest.done) break
+				grants.delete(oldest.value)
+			}
+		}
+		trimMap(map, PERMISSION_CACHE_LIMIT)
 	}
 
 	const handleAuxiliaryUnavailableFallback = async () => {
@@ -355,12 +387,10 @@ export async function inspectRequest(ctx, state, options) {
 		}
 	}
 
-	// 标题/压缩等辅助调用优先询问用户（即使 mode='redact'），仅在审批服务不可用或 turn 之外时降级为自动脱敏兜底。
-	const redactOnly = unapproved.filter(
-		(finding) => resolveRuleAction(settings, finding.ruleId) === 'redact' && !isFileFinding(finding),
-	)
+	// 标题/压缩等辅助调用优先询问用户（即使 mode='redact'），但已批准过的 redact 项仅免重复弹窗、仍每次强制脱敏。
+	const redactOnly = unapproved.filter(isRedactTextFinding)
 	const needsApproval = auxiliary
-		? unapproved
+		? unapproved.filter((finding) => !isRedactTextFinding(finding) || !auxApprovals?.has(findingPermissionKey(finding)))
 		: unapproved.filter((finding) => {
 				const action = resolveRuleAction(settings, finding.ruleId)
 				return action === 'ask' || (action === 'redact' && isFileFinding(finding))
@@ -463,26 +493,7 @@ export async function inspectRequest(ctx, state, options) {
 
 	switch (outcome) {
 		case 'allowed-once':
-			if (canRemember) {
-				let grants = state.permissions.get(sessionId)
-				if (!grants) {
-					grants = new Set()
-					state.permissions.set(sessionId, grants)
-				} else {
-					touch(state.permissions, sessionId)
-				}
-				for (const finding of needsApproval) {
-					const key = findingPermissionKey(finding)
-					if (grants.has(key)) grants.delete(key)
-					grants.add(key)
-					while (grants.size > SESSION_GRANT_LIMIT) {
-						const oldest = grants.values().next()
-						if (oldest.done) break
-						grants.delete(oldest.value)
-					}
-				}
-				trimMap(state.permissions, PERMISSION_CACHE_LIMIT)
-			}
+			// 必须先确认脱敏成功再写入授权记忆，防止脱敏失败后残留 grant 导致后续请求绕过。
 			if (redactOnly.length > 0) {
 				const redacted = applyRedaction(redactOnly, 'redacted outbound content alongside approved items')
 				if (redacted.redactedCount === 0) {
@@ -493,6 +504,12 @@ export async function inspectRequest(ctx, state, options) {
 						deniedMessage(settings, redactOnly, seconds, 'unavailable'),
 					)
 				}
+			}
+			if (canRemember) {
+				const askGrants = needsApproval.filter((finding) => !isRedactTextFinding(finding))
+				const auxRedactGrants = needsApproval.filter(isRedactTextFinding)
+				recordGrants(state.permissions, askGrants)
+				recordGrants(state.auxRedactApprovals, auxRedactGrants)
 			}
 			logInfo(ctx, `content-guard: allowed once (${countSummary(needsApproval)})`)
 			return

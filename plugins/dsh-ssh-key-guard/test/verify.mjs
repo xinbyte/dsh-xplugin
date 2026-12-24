@@ -118,7 +118,7 @@ assert.ok(skill.description.includes('ssh-agent'), 'skill description 应提到 
 assert.ok(skill.whenToUse.includes('Permission denied (publickey)'), 'skill whenToUse 应覆盖认证失败场景')
 for (const needle of [
 	'# ssh-agent socket 应急排查',
-	'dsh-ssh-agent.sock',
+	'dsh-ssh-key-guard/agent.sock',
 	'com.apple.launchd.',
 	"ssh-add -l >/dev/null 2>&1",
 	'SSH_AUTH_SOCK',
@@ -915,7 +915,7 @@ assert.ok(fanoutAliases.length <= 64, 'Include fanout 应受 MAX_INCLUDE_FILES/M
 
 assert.ok(!defaultText.includes('curl -K -'), '精简规则不再越界指导 HTTP 客户端参数')
 assert.ok(!defaultText.includes('HTTP access key / API token'), '精简规则不再包含 HTTP 例外补丁')
-for (const needle of ['SSH_AUTH_SOCK:-', 'dsh-ssh-agent.sock', 'XDG_RUNTIME_DIR', '.ssh/agent', 'com.apple.launchd.', '[ -O "$s" ]', 'timeout 2']) {
+for (const needle of ['SSH_AUTH_SOCK:-', 'dsh-ssh-key-guard/agent.sock', 'XDG_RUNTIME_DIR', '.ssh/agent', 'com.apple.launchd.', '[ -O "$s" ]', 'timeout 2']) {
 	assert.ok(skill.content.includes(needle), `ssh-agent-discovery.md 应包含：${needle}`)
 }
 

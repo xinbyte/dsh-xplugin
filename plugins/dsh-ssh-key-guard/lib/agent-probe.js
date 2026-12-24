@@ -209,7 +209,7 @@ export function defaultAgentLinkPath({
 		try {
 			const stats = statSync(xdg)
 			if (stats.isDirectory() && (uid === null || stats.uid === uid)) {
-				return join(xdg, 'dsh-ssh-agent.sock')
+				return join(xdg, 'dsh-ssh-key-guard', 'agent.sock')
 			}
 		} catch {
 			// fall back to private tmpdir
@@ -337,15 +337,24 @@ export function createAgentLinkManager({
 			let chosen = null
 			let idle = null
 			let responsiveCount = 0
-			for (const candidate of candidates) {
+			const MAX_PROBE_CANDIDATES = 12
+			const slice = candidates.slice(0, MAX_PROBE_CANDIDATES)
+			const probeResults = await Promise.all(
+				slice.map((candidate) =>
+					Promise.resolve()
+						.then(() => probe(candidate))
+						.catch(() => ({ ok: false, reason: 'probe-error' })),
+				),
+			)
+			for (let i = 0; i < slice.length; i += 1) {
 				if (disposed) return snapshot
-				const result = await probe(candidate)
+				const result = probeResults[i]
 				if (!result?.ok) continue
 				responsiveCount += 1
 				if (result.keyCount > 0) {
-					if (chosen === null) chosen = { path: candidate, keyCount: result.keyCount }
+					if (chosen === null) chosen = { path: slice[i], keyCount: result.keyCount }
 				} else if (idle === null) {
-					idle = { path: candidate, keyCount: 0 }
+					idle = { path: slice[i], keyCount: 0 }
 				}
 			}
 			if (disposed) return snapshot

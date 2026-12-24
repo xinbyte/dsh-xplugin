@@ -490,14 +490,28 @@ try {
 		)
 	}
 
-	// 3) 阻止 --editor / --web / -w / --interactive，但不得误判 `--body -w`
+	// 3) 阻止 -e / --editor / -w / --web / --interactive，但不得误判 `--body -w` 或 `issue create -a -w`
+	assert.equal(runShim(['issue', 'create', '-e', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' }).status, 2)
+	assert.equal(runShim(['pr', 'review', '-e', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status, 2)
 	assert.equal(runShim(['issue', 'create', '--editor']).status, 2)
 	assert.equal(runShim(['pr', 'view', '--web']).status, 2)
 	assert.equal(runShim(['pr', 'view', '-w']).status, 2)
 	assert.equal(runShim(['issue', 'create', '--interactive']).status, 2)
+	assert.equal(
+		runShim(['pr', 'review', '--comment', '--interactive', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+		2,
+		'`gt pr review --comment` 是布尔 flag，后面的 --interactive 必须被拦截',
+	)
+	assert.equal(
+		runShim(['pr', 'review', '-a', '--interactive', '3'], { DSH_GT_REAL_BIN: '/bin/echo' }).status,
+		2,
+		'`gt pr review -a` 是布尔 --approve，后面的 --interactive 必须被拦截',
+	)
 	const bodyDashW = runShim(['issue', 'create', '--body', '-w'], { DSH_GT_REAL_BIN: '/bin/echo' })
 	assert.equal(bodyDashW.status, 0, '`--body -w` 的值位不应被误判为交互参数 -w')
 	assert.ok(bodyDashW.stdout.includes('--body -w'))
+	const assigneeDashW = runShim(['issue', 'create', '-a', '-w', '--title', 'x'], { DSH_GT_REAL_BIN: '/bin/echo' })
+	assert.equal(assigneeDashW.status, 0, '`issue create -a` 的值位不应被误判为交互参数 -w')
 
 	// 4) 仅拦截不可逆删除（含前置 --cwd / --sudo），显式 DSH_GT_ALLOW_DELETE=1 可放行
 	const mockGt = writeTemp(

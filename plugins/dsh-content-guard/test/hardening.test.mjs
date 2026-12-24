@@ -895,3 +895,61 @@ test('Review #9(b): 原地修改数组 message.content 不会被 messageRefCache
 		(err) => err.code === 'CONTENT_GUARD_BLOCKED',
 	)
 })
+
+test('Review #50 P0: 辅助调用审批放行后，后续普通请求与再次辅助调用仍必须强制脱敏', async () => {
+	const token = ['sk-proj-', 'a9B8c7D6e5F4g3H2i1J0k9L8m7N6'].join('')
+	const calls = []
+	const approval = {
+		calls,
+		request(req) {
+			calls.push(req)
+			return Promise.resolve('allowed-once')
+		},
+	}
+	const ctx = makeCtx({ approval })
+	apply(ctx, { mode: 'redact', remember: 'session' })
+
+	// 1) 首次 session-title 辅助调用：应弹窗询问并在允许后脱敏
+	const aux1 = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, purpose: 'session-title', messages: [userMessage(token, 'm1')] }
+	await collect(streamOf(ctx, aux1))
+	assert.equal(calls.length, 1, '首次 session-title 应弹窗询问用户')
+	assert.equal(aux1.messages[0].content[0].text.includes(token), false, '首次 session-title 输出必须已脱敏')
+
+	// 2) 同一会话紧接着普通请求携带同一 token：必须仍然脱敏，绝不能因 grant 跳过脱敏回显原文
+	const normal = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, messages: [userMessage(token, 'm2')] }
+	await collect(streamOf(ctx, normal))
+	assert.equal(calls.length, 1, '普通 redact 请求不应重复弹窗')
+	assert.equal(normal.messages[0].content[0].text.includes(token), false, '后续普通请求绝不能回显原始 token')
+	assert.match(normal.messages[0].content[0].text, /\[REDACTED:api-token-formats:openai-project-key#1\]/)
+
+	// 3) 同一会话再次 compaction 辅助调用携带同一 token：免重复弹窗但仍必须脱敏
+	const aux2 = { provider: 'fake', model: 'fake', session: { id: 's-p0' }, purpose: 'compaction', messages: [userMessage(token, 'm3')] }
+	await collect(streamOf(ctx, aux2))
+	assert.equal(calls.length, 1, '已批准过的辅助 redact 项免重复弹窗')
+	assert.equal(aux2.messages[0].content[0].text.includes(token), false, '后续辅助调用绝不能回显原始 token')
+
+	// 4) 会话内同时存在已批准的 ask 附件 grant 时，辅助 redact 仍正常脱敏，不得误抛 UNAVAILABLE
+	const attachments = {
+		async *readFileStream() {
+			yield Buffer.from('plain', 'utf8')
+		},
+	}
+	const callsMixed = []
+	const ctxMixed = makeCtx({
+		approval: {
+			calls: callsMixed,
+			request(req) {
+				callsMixed.push(req)
+				return Promise.resolve('allowed-once')
+			},
+		},
+		attachments,
+	})
+	apply(ctxMixed, { mode: 'redact', remember: 'session' })
+	// 先批准 id_rsa 附件进入 sessionGrants
+	await collect(streamOf(ctxMixed, { provider: 'fake', model: 'fake', session: { id: 's-mix' }, messages: [fileMessage('id_rsa')] }))
+	assert.equal(callsMixed.length, 1)
+	const auxMixed = { provider: 'fake', model: 'fake', session: { id: 's-mix' }, purpose: 'compaction', messages: [fileMessage('id_rsa'), userMessage(token, 'm-tok')] }
+	await collect(streamOf(ctxMixed, auxMixed))
+	assert.equal(auxMixed.messages[1].content[0].text.includes(token), false, '混用 ask grant 后 redact 仍须正常脱敏')
+})
