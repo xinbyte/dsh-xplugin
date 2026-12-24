@@ -3,6 +3,7 @@ dist/
 *.tgz
 plugins/dsh-terminal-appearance/lib/client.js
 plugins/dsh-terminal-appearance/lib/client.xterm.js
+plugins/dsh-gitea-cli/lib/skill-meta.json
 .tmp/
 tmp/
 *.log
