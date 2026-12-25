@@ -19,7 +19,7 @@
 |---|---|---|
 | `dsh-content-guard` | 0.7.0 | 已发布（随包附带 CHANGELOG） |
 | `dsh-gitea-cli` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
-| `dsh-ssh-key-guard` | 0.6.0 | 已发布（随包附带 CHANGELOG） |
+| `dsh-ssh-key-guard` | 0.7.0 | 待发布（当前 npm latest 0.6.0；随包附带 CHANGELOG） |
 | `dsh-terminal-appearance` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
 | `ic-skills` | 1.2.1 | 已发布（2026-12-25；同步上游 v1.2.1：Agent Plugins 1.1.0、DSH registerProvider、OpenCode v2 与 Cursor `cursor-skills`） |
 

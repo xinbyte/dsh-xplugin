@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "SSH Key Safety Rules",
-    "description": "Injects concise ssh_config-centered SSH key safety rules and maintains a stable ssh-agent symlink."
+    "description": "Injects concise ssh_config-centered SSH key safety rules and maintains a stable ssh-agent / gpg-agent SSH socket symlink."
   }
 }

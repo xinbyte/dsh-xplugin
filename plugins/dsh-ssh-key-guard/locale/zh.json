@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "SSH 密钥安全规则",
-    "description": "以原生 ssh_config 为核心注入精简 SSH 密钥安全规则，自动维护 ssh-agent 固定软链。"
+    "description": "以原生 ssh_config 为核心注入精简 SSH 密钥安全规则，自动维护 ssh-agent / gpg-agent SSH socket 固定软链。"
   }
 }

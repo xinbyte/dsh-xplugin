@@ -2,6 +2,18 @@
 
 本文件记录 `dsh-ssh-key-guard` 的版本变更。更早的版本未维护变更日志。
 
+## [0.7.0] - 2026-12-26
+
+### 新增
+
+- 新增 gpg-agent（`enable-ssh-support`）支持：自动发现 `$GNUPGHOME/S.gpg-agent.ssh`、`$HOME/.gnupg/S.gpg-agent.ssh`、`$XDG_RUNTIME_DIR/gnupg/S.gpg-agent.ssh`、`/run/user/<uid>/gnupg/S.gpg-agent.ssh`，并扫描 Linux `/proc` 中的 `gpg-agent` 进程（支持 `--homedir` 与 `GNUPGHOME`）；与 ssh-agent 共用 `SSH_AUTH_SOCK` 固定软链、协议探活和“优先选择有身份 agent”策略。
+- `createAgentLinkManager` 快照新增 `agentKind`（`ssh-agent` / `gpg-agent`），供提示词说明当前固定软链指向的 agent 类型。
+- 规则保护范围补充 `~/.gnupg/` 下的私钥材料与 agent 配置/socket；`ssh-agent-discovery` skill 增加 gpg-agent SSH socket 探测与 `gpgconf` 兜底。
+
+### 文档
+
+- README、根 README 与发布状态文档更新到 `0.7.0`；插件描述、设置页提示与 locale 文案补充 gpg-agent 说明。
+
 ## [0.6.0] - 2026-12-24
 
 ### 新增

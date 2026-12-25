@@ -18,9 +18,9 @@ const DEFAULT_RULES_PATH = join(PACKAGE_DIR, 'rules.md')
 const SKILL_NAME = 'ssh-agent-discovery'
 const SKILL_PATH = join(PACKAGE_DIR, 'skills', `${SKILL_NAME}.md`)
 const SKILL_DESCRIPTION =
-	'扫描本机正在运行的 ssh-agent，验证并提取可用的 socket 路径（SSH_AUTH_SOCK），不要直接依赖可能失效的环境变量。当 SSH_AUTH_SOCK 为空、失效或 SSH 报 Permission denied (publickey) 时使用。'
+	'扫描本机正在运行的 ssh-agent 与 gpg-agent（enable-ssh-support）的 SSH socket，验证并提取可用的 socket 路径（SSH_AUTH_SOCK），不要直接依赖可能失效的环境变量。当 SSH_AUTH_SOCK 为空、失效或 SSH 报 Permission denied (publickey) 时使用。'
 const SKILL_WHEN_TO_USE =
-	'需要 ssh / scp / sftp / git 通过 ssh-agent 认证，而环境变量 SSH_AUTH_SOCK 为空、已失效或不确定时；或远程访问报 Permission denied (publickey)。'
+	'需要 ssh / scp / sftp / git 通过 ssh-agent 或 gpg-agent 的 SSH socket 认证，而环境变量 SSH_AUTH_SOCK 为空、已失效或不确定时；或远程访问报 Permission denied (publickey)。'
 const DEFAULT_SSH_CONFIG_PATH = join(homedir(), '.ssh', 'config')
 const MAX_ALIASES = 64
 const MAX_INCLUDE_DEPTH = 8
@@ -238,10 +238,10 @@ function fallbackRules(settings, live, inspection, agentSnapshot) {
 		live.forceConfigPath === ''
 			? ''
 			: inspection?.hasIdentityAgent
-				? `\n- 认证走 ssh-agent（\`ssh_config\` 已配置全局一致的 \`IdentityAgent ${sanitizeInlineText(inspection.identityAgent)}\`，可直接远程访问；失败时再加载 \`ssh-agent-discovery\` skill 排查）。`
+				? `\n- 认证走 ssh-agent / gpg-agent（\`ssh_config\` 已配置全局一致的 \`IdentityAgent ${sanitizeInlineText(inspection.identityAgent)}\`，可直接远程访问；失败时再加载 \`ssh-agent-discovery\` skill 排查）。`
 				: agentSnapshot?.status === 'error'
 					? `\n- 插件维护固定 ssh-agent 软链失败（${sanitizeInlineText(agentSnapshot.error || 'unknown error')}），请加载 \`ssh-agent-discovery\` skill 查找可用的 \`SSH_AUTH_SOCK\`。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
-					: `\n- 认证走 ssh-agent：优先使用插件维护的固定 socket 软链 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkHint}`)}（与远程命令放在同一次 bash 调用中）；失败时再加载 \`ssh-agent-discovery\` skill 排查。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
+					: `\n- 认证走 ssh-agent / gpg-agent：优先使用插件维护的固定 socket 软链 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkHint}`)}（与远程命令放在同一次 bash 调用中；gpg-agent 需开启 \`enable-ssh-support\`）；失败时再加载 \`ssh-agent-discovery\` skill 排查。不要读取/导出私钥，不要执行 \`ssh-add\`（\`ssh-add -l >/dev/null 2>&1\` 探测例外）。`
 	return `# 安全规则缺失（fail-safe）
 
 SSH 密钥安全规则文件当前不可读（${formatCodeSpan(settings.rulesPath)}）。在规则恢复前：
@@ -303,12 +303,12 @@ function sshAgentNote(forceConfigPath, inspection, agentSnapshot) {
 	if (forceConfigPath === '') return ''
 	const statusLines = []
 	if (agentSnapshot?.status === 'idle') {
-		statusLines.push('- 当前检测到的 ssh-agent 暂无已加载身份，如认证失败请用户在其终端执行 `ssh-add`。')
+		statusLines.push('- 当前检测到的 ssh-agent / gpg-agent 暂无已加载身份，如认证失败请用户在其终端执行 `ssh-add`（gpg-agent 需开启 `enable-ssh-support` 并加载对应密钥）。')
 	} else if (agentSnapshot?.status === 'missing') {
-		statusLines.push('- 当前未检测到活跃的 ssh-agent socket，如认证失败请用户在其终端执行 `eval $(ssh-agent) && ssh-add`。')
+		statusLines.push('- 当前未检测到活跃的 ssh-agent / gpg-agent（SSH socket），如认证失败请用户在其终端执行 `eval $(ssh-agent) && ssh-add`，或启动带 `enable-ssh-support` 的 gpg-agent。')
 	}
 	if ((agentSnapshot?.candidateCount ?? 0) > 1) {
-		statusLines.push(`- 检测到 ${agentSnapshot.candidateCount} 个活跃 ssh-agent，若目标主机认证失败请加载 \`ssh-agent-discovery\` skill 排查对应 socket。`)
+		statusLines.push(`- 检测到 ${agentSnapshot.candidateCount} 个活跃 ssh-agent / gpg-agent，若目标主机认证失败请加载 \`ssh-agent-discovery\` skill 排查对应 socket。`)
 	}
 	const statusSuffix = statusLines.length > 0 ? `\n${statusLines.join('\n')}` : ''
 
@@ -326,8 +326,14 @@ function sshAgentNote(forceConfigPath, inspection, agentSnapshot) {
 		].join('\n') + statusSuffix
 	}
 	const linkPath = agentSnapshot?.linkPath || defaultAgentLinkPath()
+	const kindLine =
+		agentSnapshot?.agentKind === 'gpg-agent'
+			? [`当前固定软链指向 gpg-agent（enable-ssh-support）提供的 SSH socket。`]
+			: []
 	return [
 		`远程认证使用插件自动维护的固定 ssh-agent 软链：${formatCodeSpan(linkPath)}（该路径在 ssh-agent 重启后保持不变；不修改宿主 \`process.env\`）。`,
+		...kindLine,
+		'该软链遵循 OpenSSH ssh-agent 协议，自动探测 ssh-agent 与 gpg-agent 的 `S.gpg-agent.ssh` socket 并优先选择已加载身份的 agent。',
 		`每次 \`bash\` 调用都是新 shell：在远程命令前直接加 ${formatCodeSpan(`SSH_AUTH_SOCK=${linkPath}`)}（同一次调用内执行），不需要再手动扫描进程。`,
 		'禁止读取/导出私钥，禁止 `-i` / `-o IdentityFile=` 或其它 `ssh-add` 子命令（仅允许 `ssh-add -l >/dev/null 2>&1` 探测退出码）；仅当固定软链认证失败时再加载 `ssh-agent-discovery` skill 应急排查。',
 	].join('\n') + statusSuffix

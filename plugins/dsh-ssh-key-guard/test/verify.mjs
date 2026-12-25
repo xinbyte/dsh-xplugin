@@ -117,7 +117,10 @@ assert.equal(typeof skill.description, 'string', 'skill 必须有 description �
 assert.ok(skill.description.includes('ssh-agent'), 'skill description 应提到 ssh-agent')
 assert.ok(skill.whenToUse.includes('Permission denied (publickey)'), 'skill whenToUse 应覆盖认证失败场景')
 for (const needle of [
-	'# ssh-agent socket 应急排查',
+	'# ssh-agent / gpg-agent socket 应急排查',
+	'S.gpg-agent.ssh',
+	'gpgconf --list-dirs agent-ssh-socket',
+	'enable-ssh-support',
 	'dsh-ssh-key-guard/agent.sock',
 	'com.apple.launchd.',
 	"ssh-add -l >/dev/null 2>&1",
@@ -140,6 +143,7 @@ for (const needle of [
 	'均不构成例外',
 	'R1 密钥在任何情况下都不得显示、不得进入上下文',
 	'本条**没有任何例外**',
+	'~/.gnupg/',
 	'R2 只允许通过 `ssh` / `scp` 使用密钥',
 	'`ssh <别名> <远程命令>`',
 	'`scp <本地路径> <别名>:<远程路径>`',
@@ -194,6 +198,8 @@ for (const needle of [
 	'`sftp -F /home/user/.ssh/config <别名>`',
 	'SSH_AUTH_SOCK=',
 	'固定 ssh-agent 软链',
+	'gpg-agent',
+	'OpenSSH ssh-agent 协议',
 	'ssh-agent-discovery',
 	'同一次调用',
 	'ssh-add -l >/dev/null 2>&1',

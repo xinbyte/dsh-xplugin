@@ -12,13 +12,14 @@ import {
 } from 'node:fs'
 import net from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const SSH_AGENTC_REQUEST_IDENTITIES = 11
 const SSH_AGENT_IDENTITIES_ANSWER = 12
 const IDENTITIES_REQUEST_FRAME = Buffer.from([0, 0, 0, 1, SSH_AGENTC_REQUEST_IDENTITIES])
 const DEFAULT_PROBE_TIMEOUT_MS = 400
 const DEFAULT_TTL_MS = 5000
+const GPG_AGENT_SSH_SOCKET = 'S.gpg-agent.ssh'
 
 function currentUid() {
 	return typeof process.getuid === 'function' ? process.getuid() : null
@@ -33,6 +34,15 @@ function isOwnedSocket(sockPath, uid = currentUid()) {
 	} catch {
 		return false
 	}
+}
+
+/**
+ * 根据 socket 路径判断提供 OpenSSH agent 协议的服务类型。
+ * gpg-agent 启用 enable-ssh-support 后暴露的 SSH socket 与 ssh-agent 协议兼容。
+ */
+export function classifyAgentSocket(sockPath) {
+	if (typeof sockPath !== 'string' || sockPath.length === 0) return null
+	return basename(sockPath) === GPG_AGENT_SSH_SOCKET ? 'gpg-agent' : 'ssh-agent'
 }
 
 /**
@@ -120,6 +130,55 @@ function parseProcAgentSocket(procDir, pid, tmpRoots, uid = currentUid()) {
 	return null
 }
 
+function parseProcGpgAgentSockets(procDir) {
+	const homedirs = []
+	const addHomedir = (dir) => {
+		if (typeof dir !== 'string' || dir.length === 0) return
+		if (!homedirs.includes(dir)) homedirs.push(dir)
+	}
+	try {
+		const cmdline = readFileSync(join(procDir, 'cmdline'), 'utf8')
+		const args = cmdline.split('\0').filter((item) => item.length > 0)
+		for (let i = 1; i < args.length; i += 1) {
+			if (args[i] === '--homedir' && i + 1 < args.length) {
+				addHomedir(args[i + 1])
+				i += 1
+			} else if (args[i].startsWith('--homedir=')) {
+				addHomedir(args[i].slice('--homedir='.length))
+			}
+		}
+	} catch {
+		// fall back to known standard locations
+	}
+	try {
+		const environ = readFileSync(join(procDir, 'environ'), 'utf8')
+		for (const pair of environ.split('\0')) {
+			if (pair.startsWith('GNUPGHOME=')) {
+				addHomedir(pair.slice('GNUPGHOME='.length))
+				break
+			}
+		}
+	} catch {
+		// /proc/<pid>/environ may be unreadable
+	}
+	return homedirs.map((dir) => join(dir, GPG_AGENT_SSH_SOCKET))
+}
+
+function gpgAgentCandidateSockets({ env, home, uid }) {
+	const homedirs = []
+	const addHomedir = (dir) => {
+		if (typeof dir !== 'string' || dir.length === 0) return
+		if (!homedirs.includes(dir)) homedirs.push(dir)
+	}
+	if (typeof env?.GNUPGHOME === 'string' && env.GNUPGHOME.length > 0) addHomedir(env.GNUPGHOME)
+	if (typeof home === 'string' && home.length > 0) addHomedir(join(home, '.gnupg'))
+	if (typeof env?.XDG_RUNTIME_DIR === 'string' && env.XDG_RUNTIME_DIR.length > 0) {
+		addHomedir(join(env.XDG_RUNTIME_DIR, 'gnupg'))
+	}
+	if (uid !== null) addHomedir(join('/run/user', String(uid), 'gnupg'))
+	return homedirs.map((dir) => join(dir, GPG_AGENT_SSH_SOCKET))
+}
+
 /**
  * 跨平台发现候选 ssh-agent socket（Linux + macOS），按优先级去重并排除自身固定软链。
  */
@@ -147,7 +206,7 @@ export function discoverCandidateSockets({
 
 	const tmpRoots = [...new Set([env?.TMPDIR, tmpDir, '/tmp'].filter((item) => typeof item === 'string' && item.length > 0))]
 
-	// 1) Linux: 扫描 /proc/<pid>/comm === 'ssh-agent'
+	// 1) Linux: 扫描 /proc/<pid>/comm === 'ssh-agent' / 'gpg-agent'
 	if (platform === 'linux') {
 		for (const entry of safeReaddir('/proc')) {
 			if (!/^[0-9]+$/.test(entry)) continue
@@ -158,9 +217,12 @@ export function discoverCandidateSockets({
 			} catch {
 				continue
 			}
-			if (comm !== 'ssh-agent') continue
-			const sock = parseProcAgentSocket(procDir, entry, tmpRoots, uid)
-			push(sock)
+			if (comm === 'ssh-agent') {
+				const sock = parseProcAgentSocket(procDir, entry, tmpRoots, uid)
+				push(sock)
+			} else if (comm === 'gpg-agent') {
+				for (const sock of parseProcGpgAgentSockets(procDir)) push(sock)
+			}
 		}
 	}
 
@@ -172,7 +234,10 @@ export function discoverCandidateSockets({
 		}
 	}
 
-	// 3) 常见固定目录兜底
+	// 3) gpg-agent（enable-ssh-support）的 SSH socket：GNUPGHOME、~/.gnupg、XDG runtime
+	for (const sock of gpgAgentCandidateSockets({ env, home, uid })) push(sock)
+
+	// 4) 常见固定目录兜底
 	if (typeof env?.XDG_RUNTIME_DIR === 'string' && env.XDG_RUNTIME_DIR.length > 0) {
 		push(join(env.XDG_RUNTIME_DIR, 'ssh-agent.socket'))
 		push(join(env.XDG_RUNTIME_DIR, 'openssh_agent'))
@@ -302,6 +367,7 @@ export function createAgentLinkManager({
 		linkPath,
 		target: null,
 		keyCount: 0,
+		agentKind: null,
 		candidateCount: 0,
 		status: 'unknown',
 		error: null,
@@ -368,6 +434,7 @@ export function createAgentLinkManager({
 						linkPath,
 						target: next.path,
 						keyCount: next.keyCount,
+						agentKind: classifyAgentSocket(next.path),
 						candidateCount: responsiveCount,
 						status: chosen !== null ? 'ready' : 'idle',
 						error: null,
@@ -378,6 +445,7 @@ export function createAgentLinkManager({
 						linkPath,
 						target: null,
 						keyCount: 0,
+						agentKind: null,
 						candidateCount: responsiveCount,
 						status: 'error',
 						error: error instanceof Error ? error.message : String(error),
@@ -389,6 +457,7 @@ export function createAgentLinkManager({
 					linkPath,
 					target: null,
 					keyCount: 0,
+					agentKind: null,
 					candidateCount: 0,
 					status: 'missing',
 					error: null,

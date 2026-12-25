@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { lstatSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+	classifyAgentSocket,
 	createAgentLinkManager,
 	defaultAgentLinkPath,
 	discoverCandidateSockets,
@@ -119,6 +120,68 @@ test('defaultAgentLinkPath 与 discoverCandidateSockets 排除自身软链且不
 		assert.equal(cands.includes(p), false)
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('classifyAgentSocket：区分 gpg-agent 的 S.gpg-agent.ssh 与普通 ssh-agent', () => {
+	assert.equal(classifyAgentSocket('/run/user/1000/gnupg/S.gpg-agent.ssh'), 'gpg-agent')
+	assert.equal(classifyAgentSocket('/home/u/.gnupg/S.gpg-agent.ssh'), 'gpg-agent')
+	assert.equal(classifyAgentSocket('/tmp/ssh-abc/agent.123'), 'ssh-agent')
+	assert.equal(classifyAgentSocket(''), null)
+})
+
+test('discoverCandidateSockets：发现 GNUPGHOME、~/.gnupg 与 XDG_RUNTIME_DIR 下的 gpg-agent SSH socket', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'dsh-gpg-discover-'))
+	const home = join(root, 'home')
+	const gnupgHome = join(root, 'custom-gnupg')
+	const xdgRuntime = join(root, 'xdg')
+	const envSock = join(gnupgHome, 'S.gpg-agent.ssh')
+	const homeSock = join(home, '.gnupg', 'S.gpg-agent.ssh')
+	const xdgSock = join(xdgRuntime, 'gnupg', 'S.gpg-agent.ssh')
+	mkdirSync(gnupgHome, { recursive: true })
+	mkdirSync(join(home, '.gnupg'), { recursive: true })
+	mkdirSync(join(xdgRuntime, 'gnupg'), { recursive: true })
+	const servers = await Promise.all([startMockAgent(envSock, 1), startMockAgent(homeSock, 2), startMockAgent(xdgSock, 3)])
+	try {
+		const candidates = discoverCandidateSockets({
+			env: { GNUPGHOME: gnupgHome, XDG_RUNTIME_DIR: xdgRuntime, TMPDIR: join(root, 'empty-tmp') },
+			home,
+			platform: 'test',
+			tmpDir: join(root, 'empty-tmp'),
+			uid: process.getuid?.() ?? null,
+		})
+		assert.ok(candidates.includes(envSock), '应发现 GNUPGHOME 下的 S.gpg-agent.ssh')
+		assert.ok(candidates.includes(homeSock), '应发现 ~/.gnupg 下的 S.gpg-agent.ssh')
+		assert.ok(candidates.includes(xdgSock), '应发现 XDG_RUNTIME_DIR/gnupg 下的 S.gpg-agent.ssh')
+		assert.ok(candidates.indexOf(envSock) < candidates.indexOf(homeSock), 'GNUPGHOME 应优先于默认 ~/.gnupg')
+		assert.equal(classifyAgentSocket(envSock), 'gpg-agent')
+	} finally {
+		await Promise.all(servers.map(closeServer))
+		rmSync(root, { recursive: true, force: true })
+	}
+})
+
+test('createAgentLinkManager：可选中 gpg-agent SSH socket 并标记 agentKind', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'dsh-gpg-mgr-'))
+	const gnupgDir = join(root, 'gnupg')
+	mkdirSync(gnupgDir, { recursive: true })
+	const idleSock = join(root, 'idle.sock')
+	const gpgSock = join(gnupgDir, 'S.gpg-agent.ssh')
+	const linkPath = join(root, 'stable', 'agent.sock')
+	const idleServer = await startMockAgent(idleSock, 0)
+	const gpgServer = await startMockAgent(gpgSock, 2)
+	try {
+		const mgr = createAgentLinkManager({ linkPath, discover: () => [idleSock, gpgSock] })
+		const snap = await mgr.refresh()
+		assert.equal(snap.status, 'ready')
+		assert.equal(snap.target, gpgSock)
+		assert.equal(snap.keyCount, 2)
+		assert.equal(snap.agentKind, 'gpg-agent')
+		assert.equal(readlinkSync(linkPath), gpgSock)
+		mgr.dispose()
+	} finally {
+		await Promise.all([closeServer(idleServer), closeServer(gpgServer)])
+		rmSync(root, { recursive: true, force: true })
 	}
 })
 
@@ -363,4 +426,3 @@ test('inspectSshConfig 支持 OpenSSH Match host=a,b 语法', () => {
 		rmSync(dir, { recursive: true, force: true })
 	}
 })
-

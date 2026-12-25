@@ -2,12 +2,13 @@
 
 把 SSH 密钥安全规则注入每个 agent 的系统提示词（纯提示词）。规则文件为 `rules.md`，授权主机表从 `sshConfigPath` 的 `Host` 行解析（支持 `Include`）。
 
-启用插件时还会注册一个 runtime skill `ssh-agent-discovery`：它提供扫描本机正在运行的 ssh-agent、验证并提取可用 `SSH_AUTH_SOCK` 的脚本。插件停用后 skill 随之移除。
+启用插件时还会注册一个 runtime skill `ssh-agent-discovery`：它提供扫描本机正在运行的 ssh-agent 与 gpg-agent（`enable-ssh-support`）SSH socket、验证并提取可用 `SSH_AUTH_SOCK` 的脚本。插件停用后 skill 随之移除。
 
 ## 更新说明
 
-当前版本 `0.6.0` 以原生 `ssh_config` 为核心完成瘦身与无感体验升级：
+当前版本 `0.7.0` 新增 gpg-agent（`enable-ssh-support`）支持，并延续以原生 `ssh_config` 为核心的无感体验：
 
+- 自动发现并探活 gpg-agent 的 `S.gpg-agent.ssh`（`$GNUPGHOME`、`~/.gnupg`、`$XDG_RUNTIME_DIR/gnupg`、`/run/user/<uid>/gnupg` 及 Linux `/proc` 中的 `gpg-agent` 进程），与 ssh-agent 共用固定软链与 `SSH_AUTH_SOCK` 用法；是否可用取决于 gpg-agent 已启用 `enable-ssh-support` 并加载了密钥。
 - 新增 `lib/agent-probe.js`：纯 Node.js `node:net` 发送 5 字节 OpenSSH 协议探活（零子进程、零指纹泄露、跨 Linux/macOS、5 秒 TTL），并原子维护固定路径软链（不修改宿主 `process.env`、不写入 `~/.ssh/`）。
 - 启用“2+3 融合”策略：`ssh_config` 已配置 `IdentityAgent` 时直接无前缀连接；未配置时注入恒定固定软链路径以稳定 LLM Prompt Cache。
 - `inspectSshConfig()` 支持引号感知去注释、`Match host` 实体主机名提取及原生加固指令检测。
@@ -40,7 +41,7 @@
 
 ### ssh-agent 自动探活与固定软链（不改宿主 `process.env`）
 
-插件在 Node 侧用 `node:net` 发送 `SSH_AGENTC_REQUEST_IDENTITIES`（5 字节）探测本机活跃 socket（Linux `/proc` + `XDG_RUNTIME_DIR` + `~/.ssh/agent` + `/tmp/ssh-*`，macOS `launchd` `Listeners`），优先选有密钥的 socket，并通过「临时软链 + `rename`」原子维护：
+插件在 Node 侧用 `node:net` 发送 `SSH_AGENTC_REQUEST_IDENTITIES`（5 字节）探测本机活跃 socket（Linux `/proc` 中的 `ssh-agent`/`gpg-agent` + `XDG_RUNTIME_DIR` + `~/.ssh/agent` + `/tmp/ssh-*`；gpg-agent 的 `$GNUPGHOME`/`~/.gnupg`/`$XDG_RUNTIME_DIR/gnupg`/`/run/user/<uid>/gnupg`；macOS `launchd` `Listeners`），优先选有密钥的 socket，并通过「临时软链 + `rename`」原子维护：
 
 - 优先 `$XDG_RUNTIME_DIR/dsh-ssh-key-guard/agent.sock`
 - 回退 `$TMPDIR/dsh-ssh-agent-<uid>/agent.sock`（目录权限 `0700`，绝不写入 `~/.ssh/`）
@@ -53,7 +54,7 @@
 ## 安装
 
 ```bash
-dsh plugin --profile web add dsh-ssh-key-guard@0.6.0
+dsh plugin --profile web add dsh-ssh-key-guard@0.7.0
 ```
 
 宿主运行中也可以在侧边栏「插件」→「添加插件」里填包名 `dsh-ssh-key-guard`。
