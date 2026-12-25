@@ -818,8 +818,8 @@ test('Review #3(c): 混合审批路径放行后若 redactOnly 脱敏失败（cou
 	const indexSrc = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
 	assert.match(
 		indexSrc,
-		/applyRedaction\(redactOnly,[\s\S]{0,160}if \(redacted\.redactedCount === 0\)/,
-		'混合审批路径必须在 redactedCount === 0 时 fail-closed',
+		/applyRedaction\(redactOnly,[\s\S]{0,160}if \(!redacted\.complete\)/,
+		'混合审批路径必须在脱敏未完整成功（!redacted.complete）时 fail-closed',
 	)
 })
 
@@ -953,3 +953,101 @@ test('Review #50 P0: 辅助调用审批放行后，后续普通请求与再次�
 	await collect(streamOf(ctxMixed, auxMixed))
 	assert.equal(auxMixed.messages[1].content[0].text.includes(token), false, '混用 ask grant 后 redact 仍须正常脱敏')
 })
+
+test('tool-call 结构化 JSON 中的键锚定 api-token-formats 必须在 redact 模式下完整脱敏', async () => {
+	const awsSecret = ['K7x9mPqR2v', 'N4wL8jT6yB', '1cF5hD3gS0', 'aZ9eU2iO4p'].join('')
+	const ddKey = ['a1b2c3d4e5f60718', '293a4b5c6d7e8f90'].join('')
+	const twilioKey = ['SK', '1a2b3c4d5e6f708192a3b4c5d6e7f890'].join('')
+	const bearerToken = ['eyK9mPqR2vN4wL8j', 'T6yB1cF5hD3gS0aZ9eU2'].join('')
+	const kubeKey = Buffer.from(
+		'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7v8x9mPqR2vN4wL8jT6yB1cF5hD3gS0aZ9eU2iO4pQ1rS2tU3vW4xY5zA6bC7dE8fG9hI0jK1lM2n',
+	).toString('base64')
+	const ghToken = ['ghp_', '1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R'].join('')
+
+	const ctx = makeCtx()
+	apply(ctx, { mode: 'redact', sensitivity: 'relaxed', scanToolCallArguments: true })
+
+	const req = {
+		provider: 'fake',
+		model: 'fake',
+		session: { id: 's-json-api-tokens' },
+		messages: [
+			{
+				role: 'assistant',
+				id: 'm-tc-1',
+				content: [
+					{
+						type: 'tool-call',
+						name: 'deploy',
+						arguments: {
+							aws_secret_access_key: awsSecret,
+							dd_api_key: ddKey,
+							twilio_note: `use ${twilioKey} now`,
+							Authorization: `Bearer ${bearerToken}`,
+							'client-key-data': kubeKey,
+							github: ghToken,
+						},
+					},
+				],
+			},
+		],
+	}
+
+	await collect(streamOf(ctx, req))
+	const args = req.messages[0].content[0].arguments
+	const serialized = JSON.stringify(args)
+	for (const [label, secret] of [
+		['awsSecret', awsSecret],
+		['ddKey', ddKey],
+		['twilioKey', twilioKey],
+		['bearerToken', bearerToken],
+		['kubeKey', kubeKey],
+		['ghToken', ghToken],
+	]) {
+		assert.equal(serialized.includes(secret), false, `${label} 不得在 redact 模式下泄漏`)
+	}
+	assert.match(args.aws_secret_access_key, /^\[REDACTED:api-token-formats:aws-secret-key#\d+\]$/)
+	assert.match(args.dd_api_key, /^\[REDACTED:api-token-formats:datadog-api-key#\d+\]$/)
+	assert.match(args.twilio_note, /^use \[REDACTED:api-token-formats:twilio-key#\d+\] now$/)
+	assert.match(args.Authorization, /^Bearer \[REDACTED:api-token-formats:http-authorization#\d+\]$/)
+	assert.equal(args['client-key-data'], '[REDACTED:api-token-formats:kubeconfig-client-key]')
+	assert.match(args.github, /^\[REDACTED:api-token-formats:github-token#\d+\]$/)
+})
+
+test('redact 模式下部分目标命中无法脱敏时必须 fail-closed，绝不静默泄漏剩余密文', async () => {
+	// twilio 关键词位于兄弟字段 service 中，仅靠 key:"SK..." 无法独立脱敏；同时存在可脱敏的 github token。
+	const twilioKey = ['SK', '9f8e7d6c5b4a39281726354453627180'].join('')
+	const ghToken = ['ghp_', '9z8Y7x6W5v4U3t2S1r0Q9p8O7n6M5l4K3j2H'].join('')
+	const ctx = makeCtx()
+	apply(ctx, { mode: 'redact', sensitivity: 'relaxed', scanToolCallArguments: true })
+
+	const req = {
+		provider: 'fake',
+		model: 'fake',
+		session: { id: 's-partial-redact' },
+		messages: [
+			{
+				role: 'assistant',
+				id: 'm-tc-partial',
+				content: [
+					{
+						type: 'tool-call',
+						name: 'send_sms',
+						arguments: {
+							service: 'twilio',
+							key: twilioKey,
+							github: ghToken,
+						},
+					},
+				],
+			},
+		],
+	}
+
+	await assert.rejects(
+		() => collect(streamOf(ctx, req)),
+		(err) => err?.code === 'CONTENT_GUARD_UNAVAILABLE',
+		'存在未完全脱敏的目标命中时必须抛 CONTENT_GUARD_UNAVAILABLE，不得静默放行',
+	)
+})
+

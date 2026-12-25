@@ -99,7 +99,7 @@ function safeReaddir(dirPath) {
 	}
 }
 
-function parseProcAgentSocket(procDir, pid, tmpRoots) {
+function parseProcAgentSocket(procDir, pid, tmpRoots, uid = currentUid()) {
 	try {
 		const cmdline = readFileSync(join(procDir, 'cmdline'), 'utf8')
 		const args = cmdline.split('\0').filter((item) => item.length > 0)
@@ -114,7 +114,7 @@ function parseProcAgentSocket(procDir, pid, tmpRoots) {
 		for (const entry of safeReaddir(root)) {
 			if (!entry.startsWith('ssh-')) continue
 			const candidate = join(root, entry, `agent.${pid}`)
-			if (isOwnedSocket(candidate)) return candidate
+			if (isOwnedSocket(candidate, uid)) return candidate
 		}
 	}
 	return null
@@ -159,7 +159,7 @@ export function discoverCandidateSockets({
 				continue
 			}
 			if (comm !== 'ssh-agent') continue
-			const sock = parseProcAgentSocket(procDir, entry, tmpRoots)
+			const sock = parseProcAgentSocket(procDir, entry, tmpRoots, uid)
 			push(sock)
 		}
 	}

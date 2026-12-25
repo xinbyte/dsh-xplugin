@@ -453,15 +453,22 @@ function extractMatchHosts(value) {
 	const args = splitQuotedArgs(value)
 	const hosts = []
 	for (let i = 0; i < args.length; i += 1) {
-		const token = args[i].toLowerCase()
+		const raw = args[i]
+		const token = raw.toLowerCase()
+		let patternSpec = null
 		if (token === 'host' && i + 1 < args.length) {
-			const patterns = args[i + 1].split(',')
+			patternSpec = args[i + 1]
+			i += 1
+		} else if (token.startsWith('host=') && raw.length > 5) {
+			patternSpec = raw.slice(5)
+		}
+		if (patternSpec !== null) {
+			const patterns = patternSpec.split(',')
 			for (const part of patterns) {
 				const trimmed = part.trim()
 				if (trimmed === '' || /[*?!]/.test(trimmed)) continue
 				hosts.push(trimmed)
 			}
-			i += 1
 		}
 	}
 	return hosts

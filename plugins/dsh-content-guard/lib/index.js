@@ -314,21 +314,40 @@ export async function inspectRequest(ctx, state, options) {
 		throw await makeBlockError(ctx, state, CODES.blocked, deniedMessage(settings, blocking, seconds, 'blocked'))
 	}
 
-	const applyRedaction = (targetFindings, logPrefix) => {
+	const applyRedaction = (targetFindings, logPrefix, { commitPartial = false } = {}) => {
 		const targetRuleIds = new Set(targetFindings.map((finding) => finding.ruleId))
 		const targetKeys = new Set(targetFindings.map((finding) => findingPermissionKey(finding)))
 		const result = redactMessages(messages, plan, {
 			shouldRedactRule: (ruleId) => targetRuleIds.has(ruleId),
 			shouldRedactFinding: (finding) => targetKeys.has(findingPermissionKey(finding)),
 		})
-		if (result.redactedCount > 0) {
+		const remaining = []
+		const touchedIndices = new Set()
+		for (const finding of kept) {
+			if (targetKeys.has(findingPermissionKey(finding)) && Number.isInteger(finding?.where?.messageIndex)) {
+				touchedIndices.add(finding.where.messageIndex)
+			}
+		}
+		const indicesToVerify =
+			touchedIndices.size > 0 ? [...touchedIndices] : result.messages.map((_, idx) => idx)
+		for (const idx of indicesToVerify) {
+			const msg = result.messages[idx]
+			if (!msg) continue
+			for (const leftover of scanMessageAt(msg, plan, idx)) {
+				if (targetKeys.has(findingPermissionKey(leftover))) {
+					remaining.push(leftover)
+				}
+			}
+		}
+		const complete = result.redactedCount > 0 && remaining.length === 0
+		if (result.redactedCount > 0 && (complete || commitPartial)) {
 			options.messages = result.messages
 			logInfo(
 				ctx,
 				`content-guard: ${logPrefix} (${result.redactedCount} replacement(s); ${countSummary(targetFindings)})`,
 			)
 		}
-		return result
+		return { ...result, complete, remaining }
 	}
 
 	const recordGrants = (map, targetFindings) => {
@@ -371,13 +390,15 @@ export async function inspectRequest(ctx, state, options) {
 			)
 		}
 		if (auxTextFindings.length > 0) {
-			const redacted = applyRedaction(auxTextFindings, `redacted for auxiliary call ${options?.purpose}`)
-			if (redacted.redactedCount === 0 && settings.failClosedOnError) {
+			const redacted = applyRedaction(auxTextFindings, `redacted for auxiliary call ${options?.purpose}`, {
+				commitPartial: !settings.failClosedOnError,
+			})
+			if (!redacted.complete && settings.failClosedOnError) {
 				throw await makeBlockError(
 					ctx,
 					state,
 					CODES.unavailable,
-					deniedMessage(settings, auxTextFindings, seconds, 'unavailable'),
+					deniedMessage(settings, redacted.remaining.length > 0 ? redacted.remaining : auxTextFindings, seconds, 'unavailable'),
 				)
 			}
 			logWarn(
@@ -399,12 +420,12 @@ export async function inspectRequest(ctx, state, options) {
 	if (needsApproval.length === 0) {
 		if (redactOnly.length > 0) {
 			const redacted = applyRedaction(redactOnly, 'redacted outbound content')
-			if (redacted.redactedCount === 0) {
+			if (!redacted.complete) {
 				throw await makeBlockError(
 					ctx,
 					state,
 					CODES.unavailable,
-					deniedMessage(settings, redactOnly, seconds, 'unavailable'),
+					deniedMessage(settings, redacted.remaining.length > 0 ? redacted.remaining : redactOnly, seconds, 'unavailable'),
 				)
 			}
 		}
@@ -496,12 +517,12 @@ export async function inspectRequest(ctx, state, options) {
 			// 必须先确认脱敏成功再写入授权记忆，防止脱敏失败后残留 grant 导致后续请求绕过。
 			if (redactOnly.length > 0) {
 				const redacted = applyRedaction(redactOnly, 'redacted outbound content alongside approved items')
-				if (redacted.redactedCount === 0) {
+				if (!redacted.complete) {
 					throw await makeBlockError(
 						ctx,
 						state,
 						CODES.unavailable,
-						deniedMessage(settings, redactOnly, seconds, 'unavailable'),
+						deniedMessage(settings, redacted.remaining.length > 0 ? redacted.remaining : redactOnly, seconds, 'unavailable'),
 					)
 				}
 			}

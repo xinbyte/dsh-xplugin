@@ -2591,6 +2591,21 @@ function collectRedactionSpans(text, plan, options = {}) {
   return { subject, spans, findings, tail: truncated ? text.slice(TEXT_SCAN_LIMIT) : '' };
 }
 
+function mergeRedactionSpans(spans) {
+  const sorted = [...spans].sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const merged = [];
+  for (const span of sorted) {
+    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+    if (prev && span.start < prev.end) {
+      // 区间并集合并：防止重叠命中时丢弃后一个 span 导致尾部敏感内容漏脱敏。
+      if (span.end > prev.end) prev.end = span.end;
+      continue;
+    }
+    merged.push({ ...span });
+  }
+  return merged;
+}
+
 export function redactText(text, plan, options = {}) {
   if (typeof text !== 'string' || text.length === 0 || !plan) {
     return { text: typeof text === 'string' ? text : '', count: 0, findings: [] };
@@ -2601,17 +2616,7 @@ export function redactText(text, plan, options = {}) {
   const { subject, spans, findings, tail } = collectRedactionSpans(text, plan, effectiveOptions);
   if (spans.length === 0) return { text, count: 0, findings: [] };
 
-  spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
-  const merged = [];
-  for (const span of spans) {
-    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
-    if (prev && span.start < prev.end) {
-      // 区间并集合并：防止重叠命中时丢弃后一个 span 导致尾部敏感内容漏脱敏。
-      if (span.end > prev.end) prev.end = span.end;
-      continue;
-    }
-    merged.push({ ...span });
-  }
+  const merged = mergeRedactionSpans(spans);
 
   let out = '';
   let cursor = 0;
@@ -2652,29 +2657,51 @@ function redactJsonValue(value, plan, options) {
     const outerShouldRedactRule = typeof options.shouldRedactRule === 'function' ? options.shouldRedactRule : () => true;
     for (const [k, v] of Object.entries(value)) {
       const r = redactJsonValue(v, plan, options);
-      if (r.count === 0 && typeof v === 'string' && v.length > 0) {
-        // 对结构化 JSON 的键+值上下文执行 secret-assignment 检查，避免 { password: "<secret>" } 漏脱敏。
+      let fieldVal = r.value;
+      let fieldCount = r.count;
+      const fieldFindings = [...r.findings];
+      if (typeof fieldVal === 'string' && fieldVal.length > 0) {
+        // 对结构化 JSON 的键+值上下文执行 secret-assignment 与 api-token-formats 检查，
+        // 避免 { password / aws_secret_access_key / dd_api_key / twilio_* / client-key-data / Authorization } 漏脱敏。
         const keySerialized = JSON.stringify(k);
+        const valSerialized = JSON.stringify(fieldVal);
         const keyPrefixEnd = keySerialized.length + 1;
-        const pairText = `${keySerialized}:${JSON.stringify(v)}`;
+        const pairText = `${keySerialized}:${valSerialized}`;
         const pair = collectRedactionSpans(pairText, plan, {
           ...options,
-          shouldRedactRule: (ruleId) => ruleId === 'secret-assignment' && outerShouldRedactRule(ruleId),
+          shouldRedactRule: (ruleId) =>
+            (ruleId === 'secret-assignment' || ruleId === 'api-token-formats') && outerShouldRedactRule(ruleId),
         });
         const valueSpans = pair.spans.filter((span) => span.end > keyPrefixEnd);
         if (valueSpans.length > 0) {
-          changed = true;
-          count += 1;
-          findings.push(...pair.findings);
-          next[k] = valueSpans[0].replacement;
-          continue;
+          const merged = mergeRedactionSpans(valueSpans);
+          let nextVal = null;
+          const allInsideQuotes = merged.every((span) => span.start >= keyPrefixEnd + 1 && span.end <= pairText.length - 1);
+          if (allInsideQuotes) {
+            let rewritten = '';
+            let cursor = keyPrefixEnd;
+            for (const span of merged) {
+              rewritten += pairText.slice(cursor, span.start) + span.replacement;
+              cursor = span.end;
+            }
+            rewritten += pairText.slice(cursor);
+            try {
+              const parsed = JSON.parse(rewritten);
+              if (typeof parsed === 'string') nextVal = parsed;
+            } catch {
+              nextVal = null;
+            }
+          }
+          fieldVal = nextVal ?? merged[0].replacement;
+          fieldCount += merged.length;
+          fieldFindings.push(...pair.findings);
         }
       }
-      if (r.count > 0) {
+      if (fieldCount > 0) {
         changed = true;
-        count += r.count;
-        findings.push(...r.findings);
-        next[k] = r.value;
+        count += fieldCount;
+        findings.push(...fieldFindings);
+        next[k] = fieldVal;
       } else {
         next[k] = v;
       }

@@ -603,7 +603,7 @@ export const TOKEN_DETECTORS = [
   {
     id: 'http-authorization',
     label: { zh: 'HTTP Authorization 令牌', en: 'HTTP Authorization token' },
-    pattern: String.raw`Authorization[ \t]*:[ \t]*(?:Bearer|token)[ \t]+([A-Za-z0-9._~+/=-]{20,256})(?![A-Za-z0-9._~+/=-])`,
+    pattern: String.raw`Authorization["']?[ \t]*:[ \t]*["']?(?:Bearer|token)[ \t]+([A-Za-z0-9._~+/=-]{20,256})(?![A-Za-z0-9._~+/=-])`,
     flags: 'gi',
     valueGroup: 1,
     validate: 'token-random',
@@ -664,7 +664,7 @@ export const TOKEN_DETECTORS = [
   {
     id: 'kubeconfig-client-key',
     label: { zh: 'kubeconfig 客户端私钥数据', en: 'kubeconfig client-key-data' },
-    pattern: String.raw`client-key-data[ \t]*:[ \t]*["']?([A-Za-z0-9+/]{120,}={0,2})["']?`,
+    pattern: String.raw`client-key-data["']?[ \t]*:[ \t]*["']?([A-Za-z0-9+/]{120,}={0,2})["']?`,
     flags: 'gi',
     valueGroup: 1,
     validate: 'long-base64-secret',

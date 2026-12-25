@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
 			commandsLabel: '允许的远程访问命令',
 			commandsHint: '至少保留一项；默认仅 ssh、scp。',
 			flagLabel: '允许的 -F 固定路径',
-			flagHint: '留空 = 禁止 -F；非空必须是绝对路径，例如 /path/to/.ssh/config。配置后注入的规则会提醒 Agent 每次远程访问都带该 -F 路径，并提示先加载 ssh-agent-discovery skill 扫描正在运行的 ssh-agent、提取可用的 socket（SSH_AUTH_SOCK），而不是直接依赖环境变量。',
+			flagHint: '留空 = 禁止 -F；非空必须是绝对路径，例如 /path/to/.ssh/config。配置后注入的规则会提醒 Agent 每次远程访问都带该 -F 路径，并优先使用插件维护的固定 ssh-agent 软链（或 ssh_config 中配置的 IdentityAgent），认证失败时再加载 ssh-agent-discovery skill 排查。',
 			flagPlaceholder: '留空 = 禁止 -F',
 			invalidFlag: '必须是绝对路径（仅允许 /A-Za-z0-9._-，且不能含 .. 或控制字符）',
 			overridden: '已覆盖',

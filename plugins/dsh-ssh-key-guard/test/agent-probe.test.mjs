@@ -340,3 +340,27 @@ test('Review #50 P3: refresh() 并行探测最多 12 个候选并按原优先级
 		rmSync(dir, { recursive: true, force: true })
 	}
 })
+
+test('inspectSshConfig 支持 OpenSSH Match host=a,b 语法', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'dsh-match-eq-'))
+	try {
+		const cfgPath = join(dir, 'ssh_config')
+		writeFileSync(
+			cfgPath,
+			[
+				'Match host=srv-eq1,srv-eq2,*.wild',
+				'  IdentityAgent /tmp/eq-agent.sock',
+				'Match user=ops host=srv-eq3',
+				'  IdentityAgent /tmp/eq-agent.sock',
+			].join('\n'),
+			'utf8',
+		)
+		const result = inspectSshConfig(cfgPath)
+		assert.deepEqual(result.aliases, ['srv-eq1', 'srv-eq2', 'srv-eq3'])
+		assert.equal(result.hasIdentityAgent, true)
+		assert.equal(result.identityAgent, '/tmp/eq-agent.sock')
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+

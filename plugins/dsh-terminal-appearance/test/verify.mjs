@@ -1351,4 +1351,65 @@ await check('real xterm.Terminal works without allowProposedApi and aligns CJK/e
   }
 })
 
+await check('hexToRgb and opaqueColor handle #rgba, #rrggbbaa, and invalid hex safely without NaN', () => {
+  assert.equal(internals.blendHex('#fff8', '#000000', 0.5), '#808080')
+  assert.equal(internals.blendHex('#0000', '#ffffff', 0.5), '#808080')
+  assert.equal(internals.opaqueColor('#ff000080', () => '#000000'), '#800000')
+  assert.equal(internals.opaqueColor('#0000', () => '#151517'), '#151517')
+  assert.equal(internals.opaqueColor('#zzzzzz', () => '#151517'), '#151517')
+})
+
+await check('observeTerminalCursor reads cursor cell at baseY + cursorY when scrolled up into scrollback', async () => {
+  const rafQueue = []
+  const { registration: reg } = loadBundle('lib/client.js', {
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length },
+    cancelAnimationFrame: () => {},
+  })
+  const api = reg.factory(() => reactStub())
+  const flushRaf = () => {
+    while (rafQueue.length > 0) rafQueue.shift()()
+  }
+  const term = new xterm.Terminal({
+    cols: 40,
+    rows: 5,
+    scrollback: 50,
+    theme: { background: '#101010', foreground: '#eeeeee' },
+  })
+  try {
+    // 顶部历史行使用亮白背景，光标所在底行使用深红背景
+    const historyLines = Array.from({ length: 15 }, (_, i) => `\x1b[48;2;240;240;240mhistory-${i}\x1b[0m`).join('\r\n')
+    await new Promise((resolve) => {
+      term.write(`${historyLines}\r\n\x1b[48;2;180;20;20mX\x1b[D`, resolve)
+    })
+    term.scrollLines(-10)
+    assert.ok(term.buffer.active.viewportY < term.buffer.active.baseY, '终端必须处于向上回滚状态')
+
+    let triggerRender
+    const wrappedTerm = {
+      buffer: term.buffer,
+      options: term.options,
+      onRender: (cb) => {
+        triggerRender = cb
+        return { dispose() {} }
+      },
+    }
+    const vars = {}
+    const host = {
+      querySelector: () => null,
+      style: { setProperty: (k, v) => { vars[k] = v } },
+    }
+    const handle = api.__test.observeTerminalCursor(wrappedTerm, host, () => '#ffffff')
+    triggerRender()
+    flushRaf()
+    assert.equal(
+      vars['--terminal-cursor-cell-background'],
+      'rgb(180, 20, 20)',
+      '向上翻阅历史时，光标单元背景色必须按 baseY + cursorY 读取真实光标行而非 viewportY 历史行',
+    )
+    handle.dispose()
+  } finally {
+    term.dispose()
+  }
+})
+
 console.log(`\n${passed} checks passed\n`)

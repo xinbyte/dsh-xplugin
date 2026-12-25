@@ -660,6 +660,82 @@ try {
 	assert.equal(jsonSpoolFail.stdout.includes('{"items":'), false, '不得输出截断残缺的 JSON 内容')
 	assert.ok(jsonSpoolFail.stderr.includes('落盘失败'))
 
+	// 6c) 少量超长行（<= HEAD_LINES）不得重复打印，且单行长度必须有界
+	const longLineMock = writeTemp(
+		'mock-long.sh',
+		'#!/bin/sh\nnode -e \'for (let i = 1; i <= 10; i++) console.log(`ROW-${i}-HEAD:` + "x".repeat(4000) + `:ROW-${i}-TAIL`)\'\n',
+		0o755,
+	)
+	const longLineRes = runShim(['run', 'logs', '1'], { DSH_GT_REAL_BIN: longLineMock, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
+	assert.equal(longLineRes.status, 0)
+	assert.equal(longLineRes.stdout.split('ROW-1-HEAD:').length - 1, 1, '少量超长行不得重复打印首尾两遍')
+	assert.equal(longLineRes.stdout.split('ROW-10-TAIL').length - 1, 1, '每条超长行应保留行尾且仅出现一次')
+	assert.ok(longLineRes.stdout.includes('单行过长，已省略'), '超长单行必须在预览中截断')
+	assert.ok(longLineRes.stdout.length < 16 * 1024, `预览 stdout 必须严格有界（实际 ${longLineRes.stdout.length}）`)
+	const longSaved = /（0600）：([^\s（]+)/.exec(longLineRes.stdout)
+	assert.ok(longSaved)
+	rmSync(longSaved[1], { force: true })
+
+	// 6d) 40 < 总行数 <= 120 时 headLines 与 tailLines 不得重叠重复
+	const midLineMock = writeTemp(
+		'mock-mid.sh',
+		'#!/bin/sh\nnode -e \'for (let i = 1; i <= 60; i++) console.log(`MID-LINE-${i} ` + "y".repeat(60))\'\n',
+		0o755,
+	)
+	const midLineRes = runShim(['run', 'logs', '1'], { DSH_GT_REAL_BIN: midLineMock, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
+	assert.equal(midLineRes.status, 0)
+	assert.equal(midLineRes.stdout.split('MID-LINE-1 ').length - 1, 1, '第 1 行不得重复输出')
+	assert.equal(midLineRes.stdout.split('MID-LINE-40 ').length - 1, 1, '第 40 行不得重复输出')
+	assert.equal(midLineRes.stdout.split('MID-LINE-60 ').length - 1, 1, '第 60 行应输出且仅输出一次')
+	const midSaved = /（0600）：([^\s（]+)/.exec(midLineRes.stdout)
+	assert.ok(midSaved)
+	rmSync(midSaved[1], { force: true })
+
+	// 6e) 中途落盘写入失败（如磁盘满/EFBIG）必须清理残缺文件并降级回退，绝不误报“完整输出已保存至”且保留尾部预览
+	const midFailTmp = mkdtempSync(join(tempRoot, 'efbig-tmp-'))
+	const midFailMock = writeTemp(
+		'mock-midfail.sh',
+		'#!/bin/sh\nnode -e \'for (let i = 1; i <= 160; i++) process.stdout.write(`STREAM-LINE-${i} ` + "z".repeat(40) + "\\n")\'\n',
+		0o755,
+	)
+	const midFailRes = spawnSync(
+		'sh',
+		['-c', 'ulimit -f 1 && exec "$1" run logs 1', '_', GT_SHIM_BINARY],
+		{
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				DSH_GT_REAL_BIN: midFailMock,
+				DSH_GT_MAX_OUTPUT_BYTES: '256',
+				TMPDIR: midFailTmp,
+			},
+		},
+	)
+	assert.equal(midFailRes.status, 0)
+	assert.equal(midFailRes.stdout.includes('完整输出已保存至'), false, '中途写入失败绝不得误报完整输出已保存')
+	assert.ok(midFailRes.stdout.includes('落盘失败且输出超限'), '中途写入失败必须走有界预览降级文案')
+	assert.ok(midFailRes.stdout.includes('STREAM-LINE-1 '), '降级预览应保留首部')
+	assert.ok(midFailRes.stdout.includes('STREAM-LINE-160 '), '中途失败后的后续 chunk 仍须进入尾部预览')
+	assert.ok(midFailRes.stderr.includes('落盘失败'))
+
+	const midFailJsonRes = spawnSync(
+		'sh',
+		['-c', 'ulimit -f 1 && exec "$1" api repos/a/b --json items', '_', GT_SHIM_BINARY],
+		{
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				DSH_GT_REAL_BIN: mockGt,
+				DSH_GT_MAX_JSON_BYTES: '256',
+				TMPDIR: midFailTmp,
+			},
+		},
+	)
+	assert.equal(midFailJsonRes.status, 0)
+	assert.equal(midFailJsonRes.stdout.includes('完整结果已保存至'), false, 'JSON 中途写入失败绝不得误报完整结果已保存')
+	assert.ok(midFailJsonRes.stdout.includes('为避免输出截断损坏的 JSON'))
+	assert.ok(midFailJsonRes.stderr.includes('落盘失败'))
+
 	// 7) --raw-full 关闭落盘并被剥离不透传给真实 gt
 	const fullOut = runShim(['run', 'logs', '1', '--raw-full'], { DSH_GT_REAL_BIN: mockGt, DSH_GT_MAX_OUTPUT_BYTES: '1024' })
 	assert.equal(fullOut.status, 7)

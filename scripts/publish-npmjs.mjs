@@ -331,7 +331,12 @@ async function main() {
       try {
         const stdout = publishTarball(plugin, options, token, ['--dry-run', '--json'])
         const parsed = JSON.parse(stdout)
-        info = parsed[plugin.name] ?? Object.values(parsed)[0]
+        info = Array.isArray(parsed)
+          ? parsed[0]
+          : (parsed?.[plugin.name] ??
+            (typeof parsed?.name === 'string' || typeof parsed?.filename === 'string'
+              ? parsed
+              : Object.values(parsed ?? {})[0]))
       } catch (error) {
         fail(`dry-run 校验 ${plugin.name}@${plugin.version} 失败：\n${describeFailure(error).slice(0, 800)}`)
       }

@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url))
@@ -134,7 +135,7 @@ const DEFAULT_MAX_TEXT_BYTES = 32 * 1024
 const DEFAULT_MAX_JSON_BYTES = 256 * 1024
 const HEAD_LINES = 40
 const TAIL_LINES = 80
-const MAX_TRACKED_LINE_CHARS = 64 * 1024
+const MAX_PREVIEW_LINE_CHARS = 1024
 const SPOOL_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const SPOOL_MAX_FILES = 32
 const SPOOL_MAX_TOTAL_BYTES = 16 * 1024 * 1024
@@ -322,37 +323,134 @@ function openSpoolFile() {
 	return { filePath, fd }
 }
 
+function clipPreviewLine(line) {
+	if (line.length <= MAX_PREVIEW_LINE_CHARS) return line
+	const headLen = Math.floor(MAX_PREVIEW_LINE_CHARS * 0.65)
+	const tailLen = Math.max(0, MAX_PREVIEW_LINE_CHARS - headLen)
+	const omittedChars = line.length - headLen - tailLen
+	return `${line.slice(0, headLen)} …[单行过长，已省略 ${omittedChars} 字符]… ${line.slice(line.length - tailLen)}`
+}
+
 function createLinePreviewTracker() {
+	const decoder = new StringDecoder('utf8')
+	const headLimit = Math.floor(MAX_PREVIEW_LINE_CHARS * 0.65)
+	const tailLimit = Math.max(0, MAX_PREVIEW_LINE_CHARS - headLimit)
 	const headLines = []
 	const tailLines = []
 	let totalLines = 0
-	let remainder = ''
+	let clippedLineCount = 0
+	let curHead = ''
+	let curTail = ''
+	let curLen = 0
+	let pendingCr = false
 
-	const pushLine = (line) => {
+	const appendPiece = (piece) => {
+		if (piece.length === 0) return
+		curLen += piece.length
+		if (curHead.length < headLimit) {
+			const need = headLimit - curHead.length
+			curHead += piece.slice(0, need)
+		}
+		if (tailLimit > 0) {
+			const combined = curTail + piece
+			curTail = combined.length > tailLimit ? combined.slice(-tailLimit) : combined
+		}
+	}
+
+	const flushLine = () => {
+		let display
+		if (curLen <= MAX_PREVIEW_LINE_CHARS) {
+			// 短行：curHead 最多 headLimit，若超过 headLimit 则直接由 curHead + 剩余尾部拼回完整内容
+			if (curLen <= headLimit) {
+				display = curHead
+			} else {
+				const tailNeeded = curLen - curHead.length
+				display = curHead + curTail.slice(-tailNeeded)
+			}
+		} else {
+			clippedLineCount += 1
+			const omittedChars = curLen - curHead.length - curTail.length
+			display = `${curHead} …[单行过长，已省略 ${omittedChars} 字符]… ${curTail}`
+		}
 		totalLines += 1
-		if (headLines.length < HEAD_LINES) headLines.push(line)
-		tailLines.push(line)
+		if (headLines.length < HEAD_LINES) headLines.push(display)
+		tailLines.push(display)
 		if (tailLines.length > TAIL_LINES) tailLines.shift()
+		curHead = ''
+		curTail = ''
+		curLen = 0
+	}
+
+	const pushLineDirect = (line) => {
+		totalLines += 1
+		const display = line.length > MAX_PREVIEW_LINE_CHARS ? (clippedLineCount += 1, clipPreviewLine(line)) : line
+		if (headLines.length < HEAD_LINES) headLines.push(display)
+		tailLines.push(display)
+		if (tailLines.length > TAIL_LINES) tailLines.shift()
+	}
+
+	const feedText = (text) => {
+		if (text.length === 0) return
+		let chunk = text
+		if (pendingCr) {
+			pendingCr = false
+			if (chunk[0] === '\n') {
+				flushLine()
+				chunk = chunk.slice(1)
+			} else {
+				appendPiece('\r')
+			}
+		}
+		if (chunk.length === 0) return
+		const endsWithCr = chunk[chunk.length - 1] === '\r'
+		if (endsWithCr) {
+			pendingCr = true
+			chunk = chunk.slice(0, -1)
+		}
+		const parts = chunk.split(/\r?\n/)
+		if (parts.length === 1) {
+			appendPiece(parts[0])
+			return
+		}
+		appendPiece(parts[0])
+		flushLine()
+		for (let i = 1; i < parts.length - 1; i += 1) {
+			pushLineDirect(parts[i])
+		}
+		appendPiece(parts[parts.length - 1])
 	}
 
 	return {
 		pushBuffer(buf) {
-			const text = remainder + buf.toString('utf8')
-			const parts = text.split(/\r?\n/)
-			remainder = parts.pop() ?? ''
-			if (remainder.length > MAX_TRACKED_LINE_CHARS) {
-				remainder = remainder.slice(-MAX_TRACKED_LINE_CHARS)
-			}
-			for (const line of parts) pushLine(line)
+			feedText(decoder.write(buf))
 		},
 		finalize() {
-			if (remainder.length > 0) {
-				pushLine(remainder)
-				remainder = ''
+			feedText(decoder.end())
+			if (pendingCr) {
+				pendingCr = false
+				appendPiece('\r')
 			}
-			return { headLines, tailLines, totalLines }
+			if (curLen > 0) {
+				flushLine()
+			}
+			const omittedLines = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
+			const nonOverlappingTail =
+				totalLines <= HEAD_LINES
+					? []
+					: totalLines <= HEAD_LINES + TAIL_LINES
+						? tailLines.slice(tailLines.length - (totalLines - HEAD_LINES))
+						: tailLines
+			return { headLines, tailLines: nonOverlappingTail, totalLines, omittedLines, clippedLineCount }
 		},
 	}
+}
+
+function formatPreviewOutput({ headLines, tailLines, omittedLines }, bannerLine) {
+	if (omittedLines > 0) {
+		return [headLines.join('\n'), '', bannerLine, '', tailLines.join('\n'), ''].join('\n')
+	}
+	const combined = tailLines.length > 0 ? [...headLines, ...tailLines] : headLines
+	return [combined.join('\n'), '', bannerLine, ''].join('\n')
 }
 
 function main() {
@@ -415,9 +513,35 @@ function main() {
 
 	const switchToBoundedFallback = () => {
 		boundedFallback = true
-		if (preview === null) preview = createLinePreviewTracker()
-		for (const prev of chunks) preview.pushBuffer(prev)
+		if (!info.hasJsonOrJq && preview === null) preview = createLinePreviewTracker()
+		if (!info.hasJsonOrJq) {
+			for (const prev of chunks) preview.pushBuffer(prev)
+		}
 		chunks = []
+	}
+
+	const abortSpoolToFallback = (error, pendingChunk = null) => {
+		if (spoolError === null) spoolError = error
+		if (spool !== null) {
+			const failedPath = spool.filePath
+			try {
+				closeSync(spool.fd)
+			} catch {
+				// ignore close error
+			}
+			try {
+				unlinkSync(failedPath)
+			} catch {
+				// best-effort cleanup of incomplete spool file
+			}
+			spool = null
+		}
+		if (!boundedFallback) {
+			switchToBoundedFallback()
+		}
+		if (pendingChunk !== null && !info.hasJsonOrJq) {
+			preview?.pushBuffer(pendingChunk)
+		}
 	}
 
 	const ensureStreaming = () => {
@@ -426,21 +550,14 @@ function main() {
 			spool = openSpoolFile()
 			for (const prev of chunks) {
 				writeSync(spool.fd, prev)
-				preview?.pushBuffer(prev)
+			}
+			if (!info.hasJsonOrJq) {
+				for (const prev of chunks) preview?.pushBuffer(prev)
 			}
 			chunks = []
 		} catch (error) {
-			spoolError = error
-			if (spool !== null) {
-				try {
-					closeSync(spool.fd)
-				} catch {
-					// ignore
-				}
-				spool = null
-			}
-			// 落盘失败时切换为有界首尾预览，避免在内存中继续无限缓冲超大 stdout。
-			switchToBoundedFallback()
+			// 落盘失败时清理残缺文件并切换为有界首尾预览，避免继续无限缓冲或误报“完整保存”。
+			abortSpoolToFallback(error)
 		}
 	}
 
@@ -451,12 +568,12 @@ function main() {
 				writeSync(spool.fd, chunk)
 				preview?.pushBuffer(chunk)
 			} catch (error) {
-				spoolError = error
+				abortSpoolToFallback(error, chunk)
 			}
 			return
 		}
 		if (boundedFallback) {
-			preview?.pushBuffer(chunk)
+			if (!info.hasJsonOrJq) preview?.pushBuffer(chunk)
 			return
 		}
 		chunks.push(chunk)
@@ -492,19 +609,16 @@ function main() {
 					)
 					return
 				}
-				const { headLines, tailLines, totalLines } = preview.finalize()
-				const omitted = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
+				const summary = preview.finalize()
 				process.stderr.write(`dsh-gitea-cli shim: 落盘失败（${spoolError.message}），已降级为有界首尾预览。\n`)
-				finish(
-					[
-						headLines.join('\n'),
-						'',
-						`... [dsh-gitea-cli] 落盘失败且输出超限，已截断 ${omitted} 行（总计 ${totalLines} 行 / ${totalBytes} 字节）；可设置 TMPDIR 指向更大磁盘或加 --raw-full ...`,
-						'',
-						tailLines.join('\n'),
-						'',
-					].join('\n'),
-				)
+				const detail =
+					summary.omittedLines > 0
+						? `已截断 ${summary.omittedLines} 行`
+						: summary.clippedLineCount > 0
+							? `已缩略 ${summary.clippedLineCount} 条超长行`
+							: '输出超过字节上限'
+				const banner = `... [dsh-gitea-cli] 落盘失败且输出超限，${detail}（总计 ${summary.totalLines} 行 / ${totalBytes} 字节）；可设置 TMPDIR 指向更大磁盘或加 --raw-full ...`
+				finish(formatPreviewOutput(summary, banner))
 				return
 			}
 			finish(Buffer.concat(chunks, totalBytes))
@@ -517,9 +631,6 @@ function main() {
 			// ignore close errors
 		}
 		const savedPath = spool.filePath
-		if (spoolError !== null) {
-			process.stderr.write(`dsh-gitea-cli shim: 写入落盘文件异常（${spoolError.message}），文件路径：${savedPath}\n`)
-		}
 
 		if (info.hasJsonOrJq) {
 			// 绝不从中间截断 JSON/jq 输出导致解析损坏
@@ -534,18 +645,15 @@ function main() {
 			return
 		}
 
-		const { headLines, tailLines, totalLines } = preview.finalize()
-		const omitted = Math.max(0, totalLines - HEAD_LINES - TAIL_LINES)
-		finish(
-			[
-				headLines.join('\n'),
-				'',
-				`... [dsh-gitea-cli] 已截断 ${omitted} 行（总计 ${totalLines} 行 / ${totalBytes} 字节），完整输出已保存至（0600）：${savedPath}（如需完整 stdout 可加 --raw-full） ...`,
-				'',
-				tailLines.join('\n'),
-				'',
-			].join('\n'),
-		)
+		const summary = preview.finalize()
+		const detail =
+			summary.omittedLines > 0
+				? `已截断 ${summary.omittedLines} 行`
+				: summary.clippedLineCount > 0
+					? `已截断超长行 ${summary.clippedLineCount} 行`
+					: '已截断 0 行'
+		const banner = `... [dsh-gitea-cli] ${detail}（总计 ${summary.totalLines} 行 / ${totalBytes} 字节），完整输出已保存至（0600）：${savedPath}（如需完整 stdout 可加 --raw-full） ...`
+		finish(formatPreviewOutput(summary, banner))
 	})
 }
 

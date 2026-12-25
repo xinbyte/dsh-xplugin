@@ -409,12 +409,23 @@ window.__ModuleLoader__.load({
 		}
 
 		function hexToRgb(hex) {
-			const normalized = hex.length === 4 ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}` : hex
-			return [
-				Number.parseInt(normalized.slice(1, 3), 16),
-				Number.parseInt(normalized.slice(3, 5), 16),
-				Number.parseInt(normalized.slice(5, 7), 16),
-			]
+			const digits = hex.slice(1)
+			if (!/^[0-9a-f]+$/iu.test(digits)) return undefined
+			if (digits.length === 3 || digits.length === 4) {
+				const r = Number.parseInt(digits[0] + digits[0], 16)
+				const g = Number.parseInt(digits[1] + digits[1], 16)
+				const b = Number.parseInt(digits[2] + digits[2], 16)
+				if (digits.length === 3) return [r, g, b]
+				return [r, g, b, Number.parseInt(digits[3] + digits[3], 16) / 255]
+			}
+			if (digits.length === 6 || digits.length === 8) {
+				const r = Number.parseInt(digits.slice(0, 2), 16)
+				const g = Number.parseInt(digits.slice(2, 4), 16)
+				const b = Number.parseInt(digits.slice(4, 6), 16)
+				if (digits.length === 6) return [r, g, b]
+				return [r, g, b, Number.parseInt(digits.slice(6, 8), 16) / 255]
+			}
+			return undefined
 		}
 
 		function cssChannels(color) {
@@ -648,7 +659,8 @@ window.__ModuleLoader__.load({
 		function resolveBufferCellColors(terminal, fallbackBg, fallbackFg) {
 			const active = terminal?.buffer?.active
 			if (active === undefined || active === null || typeof active.getLine !== 'function') return undefined
-			const row = (active.viewportY ?? 0) + (active.cursorY ?? 0)
+			const baseY = typeof active.baseY === 'number' ? active.baseY : (active.viewportY ?? 0)
+			const row = baseY + (active.cursorY ?? 0)
 			const line = active.getLine(row)
 			if (line === undefined || line === null || typeof line.getCell !== 'function') return undefined
 			const cell = line.getCell(active.cursorX ?? 0)
@@ -1189,6 +1201,7 @@ window.__ModuleLoader__.load({
 			}
 
 			const applyTheme = React.useRef(() => {})
+			const cancelPendingResize = React.useRef(() => {})
 
 			const focusMatch = (matches, index) => {
 				const emulator = terminal.current
@@ -1303,10 +1316,17 @@ window.__ModuleLoader__.load({
 				let pendingCols
 				let pendingRows
 				let disposed = false
+				const clearPendingResize = () => {
+					if (resizeTimer !== undefined) {
+						clearTimeout(resizeTimer)
+						resizeTimer = undefined
+					}
+				}
+				cancelPendingResize.current = clearPendingResize
 				const scheduleModelResize = (cols, rows) => {
 					pendingCols = cols
 					pendingRows = rows
-					if (resizeTimer !== undefined) clearTimeout(resizeTimer)
+					clearPendingResize()
 					resizeTimer = setTimeout(() => {
 						resizeTimer = undefined
 						if (!disposed && typeof model?.resize === 'function') {
@@ -1328,10 +1348,8 @@ window.__ModuleLoader__.load({
 
 				return () => {
 					disposed = true
-					if (resizeTimer !== undefined) {
-						clearTimeout(resizeTimer)
-						resizeTimer = undefined
-					}
+					clearPendingResize()
+					cancelPendingResize.current = () => {}
 					observer.disconnect()
 					links?.dispose?.()
 					input.dispose()
@@ -1369,6 +1387,7 @@ window.__ModuleLoader__.load({
 					host.current.clientWidth !== 0 &&
 					host.current.clientHeight !== 0
 				) {
+					cancelPendingResize.current()
 					fitScreen(emulator, live.current.state, model)
 				}
 				return () => {
@@ -1412,8 +1431,10 @@ window.__ModuleLoader__.load({
 				emulator.options.disableStdin = !state.writable
 				const node = host.current
 				if (visible && state.writable && node?.clientWidth !== 0 && node?.clientHeight !== 0) {
+					cancelPendingResize.current()
 					fitScreen(emulator, state, model)
 				} else if (state.info !== undefined && !state.writable) {
+					cancelPendingResize.current()
 					emulator.resize(state.info.cols, state.info.rows)
 				}
 			}, [visible, state.writable, state.info?.cols, state.info?.rows, xterm, model])
@@ -1435,8 +1456,11 @@ window.__ModuleLoader__.load({
 					event.preventDefault?.()
 					event.stopPropagation?.()
 					setSearchOpen(true)
-					const matches = findBufferMatches(terminal.current, searchQuery)
-					setSearchState({ matches, index: matches.length > 0 ? matches.length - 1 : 0 })
+					if (searchQuery.length > 0) {
+						runSearchNow(searchQuery)
+					} else {
+						setSearchState({ matches: [], index: 0 })
+					}
 				}
 			}
 
@@ -2034,6 +2058,7 @@ window.__ModuleLoader__.load({
 			COLOR_SCHEMES,
 			terminalFontFamily,
 			blendHex,
+			opaqueColor,
 			normalizeAppearance,
 			resolveEffectiveScheme,
 			resolveContrastRatio,
