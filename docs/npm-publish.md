@@ -26,7 +26,7 @@
 `ic-skills` 也是 DSH bundle，其 `cordis.patch.yml` 声明 `ic-skills/dsh`；其余四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
 `keywords`，`--dry-run` 全绿。`dsh-gitea-cli` 仅支持 Linux x64（`os: linux`、`cpu: x64`、
-`dsh.bundle.platforms: [linux]`）；仓库和 Gitea 包均可在 `https://git.ixinb.com` 公网访问。
+`dsh.bundle.platforms: [linux]`）；仓库公开地址为 <https://github.com/xinbyte/dsh-xplugin>（日常开发在自建 Gitea，GitHub 为同步镜像）。
 首次发布时 npm 可能先显示 `0.0.0-stage` 占位版本，真实版本处理完成后会自动上线；
 以 `npm view <包名> version` 为准。
 
@@ -143,9 +143,9 @@ npm 现在的主推方案是 **Trusted publishing**（OIDC，无长期令牌）�
 GitHub-hosted GitHub Actions、GitLab.com shared runners、CircleCI cloud，
 自托管 runner 不在支持范围。
 
-本仓库托管在自建 Gitea（`https://git.ixinb.com/xinb/dsh-xplugin`，公开可读），没有受支持的 OIDC 提供方，所以 CI 方案要么：
+本仓库的公开镜像在 GitHub（`https://github.com/xinbyte/dsh-xplugin`），日常开发在自建 Gitea 进行。GitHub 侧可配置 Trusted publishing；自建 Gitea 侧没有受支持的 OIDC 提供方，所以 CI 方案要么：
 
-- 把仓库镜像到 GitHub 再用 Trusted publishing；或
+- 在 GitHub 镜像仓库上用 Trusted publishing；或
 - 用有效期很短的 granular token（勾选 Bypass 2FA）存进 CI secret，
   发布后立即吊销。
 

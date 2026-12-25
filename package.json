@@ -4,6 +4,13 @@
   "private": true,
   "description": "DSH 自研插件集合",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xinbyte/dsh-xplugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xinbyte/dsh-xplugin/issues"
+  },
   "engines": {
     "node": ">=20"
   },

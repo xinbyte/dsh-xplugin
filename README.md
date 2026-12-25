@@ -2,6 +2,7 @@
 
 DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，可单独安装、单独升级。
 插件介绍与文档见 <https://sinkagi.com/>，各插件独立页见下表。
+仓库公开地址：<https://github.com/xinbyte/dsh-xplugin>（日常开发在自建 Gitea 进行，GitHub 为同步镜像）。
 
 | 插件 | 版本 | 功能 |
 |---|---|---|

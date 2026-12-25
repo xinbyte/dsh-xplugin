@@ -1133,10 +1133,10 @@ await check('extractUrlLinks and registerWebLinksProvider gate clicks by Ctrl/Cm
   })
   const api = reg.factory(() => reactStub())
   const links = api.__test.extractUrlLinks(
-    'See https://git.ixinb.com/xinb/dsh-xplugin., and http://localhost:3000/test?a=1! ignore ftp://example.com',
+    'See https://github.com/xinbyte/dsh-xplugin., and http://localhost:3000/test?a=1! ignore ftp://example.com',
   )
   assert.equal(links.length, 2)
-  assert.equal(links[0].url, 'https://git.ixinb.com/xinb/dsh-xplugin')
+  assert.equal(links[0].url, 'https://github.com/xinbyte/dsh-xplugin')
   assert.equal(links[1].url, 'http://localhost:3000/test?a=1')
 
   let provider

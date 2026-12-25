@@ -74,12 +74,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://git.ixinb.com/xinb/dsh-xplugin.git",
+    "url": "git+https://github.com/xinbyte/dsh-xplugin.git",
     "directory": "plugins/dsh-terminal-appearance"
   },
   "homepage": "https://sinkagi.com/zh/dsh-terminal-appearance/",
   "bugs": {
-    "url": "https://git.ixinb.com/xinb/dsh-xplugin/issues"
+    "url": "https://github.com/xinbyte/dsh-xplugin/issues"
   },
   "author": "xinb"
 }
