@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SKILLS_DIR = join(PACKAGE_ROOT, 'skills')
 const ALL_TARGETS = ['claude', 'cursor', 'agents', 'dsh', 'opencode']
-const VALID_TARGETS = new Set(ALL_TARGETS)
+const VALID_TARGETS = new Set([...ALL_TARGETS, 'cursor-skills'])
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 const HELP = `ic-skills — zero-dependency Agent Skills installer
@@ -27,9 +27,9 @@ const HELP = `ic-skills — zero-dependency Agent Skills installer
 Usage: ic-skills [OPTIONS]
 
 Options:
-  --target TARGET    Target agent(s): dsh | opencode | agents | claude | cursor | all
-                     Also accepts comma-separated list, e.g. --target dsh,opencode
-                     (default: all)
+  --target TARGET    Target agent(s): dsh | opencode | agents | claude | cursor | cursor-skills | all
+                     Also accepts comma-separated list, e.g. --target dsh,opencode,cursor-skills
+                     (default: all = claude,cursor,agents,dsh,opencode)
   --skill NAME       Install/uninstall only the specified skill (repeatable)
   --copy             Copy skill files into target directories (default)
   --link, --symlink  Symlink skill directories to this package for live updates
@@ -41,18 +41,20 @@ Options:
   -h, --help         Show this help message and exit
 
 User-level default paths (respecting environment overrides):
-  dsh       \${DSH_HOME:-\$HOME/.dsh}/skills/<name>
-  opencode  \${XDG_CONFIG_HOME:-\$HOME/.config}/opencode/skills/<name>
-  agents    \${DSH_AGENTS_HOME:-\$HOME/.agents}/skills/<name>
-  claude    \$HOME/.claude/skills/<name>
-  cursor    \$HOME/.cursor/rules/<name>.mdc
+  dsh            \${DSH_HOME:-\$HOME/.dsh}/skills/<name>
+  opencode       \${XDG_CONFIG_HOME:-\$HOME/.config}/opencode/skills/<name>
+  agents         \${DSH_AGENTS_HOME:-\$HOME/.agents}/skills/<name>
+  claude         \$HOME/.claude/skills/<name>
+  cursor         \$HOME/.cursor/rules/<name>.mdc
+  cursor-skills  \$HOME/.cursor/skills/<name>
 
 Project-level paths (when --dest-root DIR is set):
-  dsh       DIR/.dsh/skills/<name>
-  opencode  DIR/.opencode/skills/<name>
-  agents    DIR/.agents/skills/<name>
-  claude    DIR/.claude/skills/<name>
-  cursor    DIR/.cursor/rules/<name>.mdc
+  dsh            DIR/.dsh/skills/<name>
+  opencode       DIR/.opencode/skills/<name>
+  agents         DIR/.agents/skills/<name>
+  claude         DIR/.claude/skills/<name>
+  cursor         DIR/.cursor/rules/<name>.mdc
+  cursor-skills  DIR/.cursor/skills/<name>
 `
 
 function fail(message) {
@@ -121,8 +123,8 @@ function isCachePath(filePath) {
 function countFiles(dir) {
   let count = 0
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (isCachePath(entry.name)) continue
     const full = join(dir, entry.name)
+    if (isCachePath(full)) continue
     if (entry.isDirectory()) count += countFiles(full)
     else if (entry.isFile()) count += 1
   }
@@ -130,7 +132,9 @@ function countFiles(dir) {
 }
 
 function discoverSkills() {
-  if (!existsSync(SKILLS_DIR)) fail(`skill directory missing: ${SKILLS_DIR}`)
+  if (!existsSync(SKILLS_DIR)) {
+    fail(`Skill source directory missing: ${SKILLS_DIR}`)
+  }
   const skills = []
   for (const entry of readdirSync(SKILLS_DIR, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
@@ -141,16 +145,10 @@ function discoverSkills() {
     if (!existsSync(skillPath)) continue
     const parsed = parseSkillDocument(readFileSync(skillPath, 'utf8'), skillPath)
     const name = String(parsed.meta.name ?? entry.name).trim()
-    if (name !== entry.name || !SKILL_NAME_RE.test(name)) {
-      fail(`${skillPath}: skill name must match kebab-case directory name`)
-    }
-    const description = String(parsed.meta.description ?? '').trim()
-    if (description === '' || parsed.body === '') {
-      fail(`${skillPath}: SKILL.md requires non-empty frontmatter description and body`)
-    }
+    if (!SKILL_NAME_RE.test(name)) fail(`Invalid skill name '${name}' in ${skillPath}`)
     skills.push({
       name,
-      description,
+      description: String(parsed.meta.description ?? '').trim(),
       mode: String(parsed.meta.mode ?? 'unknown').trim() || 'unknown',
       version: String(parsed.meta.version ?? '1.0.0').trim() || '1.0.0',
       dir,
@@ -177,7 +175,9 @@ function resolveTargets(raw) {
       continue
     }
     if (!VALID_TARGETS.has(target)) {
-      fail(`Unsupported target '${target}'. Choose: dsh|opencode|agents|claude|cursor|all`)
+      fail(
+        `Unsupported target '${target}'. Choose: dsh|opencode|agents|claude|cursor|cursor-skills|all`,
+      )
     }
     if (!resolved.includes(target)) resolved.push(target)
   }
@@ -204,6 +204,7 @@ function destinationRoot(target, destRoot) {
   if (destRoot) {
     const base = stripTrailingSlash(destRoot)
     if (target === 'cursor') return join(base, '.cursor', 'rules')
+    if (target === 'cursor-skills') return join(base, '.cursor', 'skills')
     return join(base, `.${target}`, 'skills')
   }
   const home = homeDir()
@@ -222,6 +223,7 @@ function destinationRoot(target, destRoot) {
   }
   if (target === 'claude') return join(home, '.claude', 'skills')
   if (target === 'cursor') return join(home, '.cursor', 'rules')
+  if (target === 'cursor-skills') return join(home, '.cursor', 'skills')
   fail(`Unsupported target '${target}'`)
 }
 

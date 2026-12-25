@@ -10,11 +10,28 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-ROOT = Path(__file__).resolve().parents[3]
+
+def _resolve_repo_root() -> Path:
+    env_root = os.environ.get("IC_SKILLS_ROOT")
+    if env_root:
+        candidate = Path(env_root).expanduser().resolve()
+        if (candidate / "engine").is_dir():
+            return candidate
+    candidate = Path(__file__).resolve().parents[3]
+    if (candidate / "engine").is_dir():
+        return candidate
+    raise SystemExit(
+        "ERROR: Cannot locate ic-skills 'engine/' package. "
+        "Run from the ic-skills package/repo or set IC_SKILLS_ROOT=/path/to/ic-skills."
+    )
+
+
+ROOT = _resolve_repo_root()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

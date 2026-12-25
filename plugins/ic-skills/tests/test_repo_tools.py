@@ -86,12 +86,14 @@ class TestRepoToolsAndTemplates(unittest.TestCase):
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data.get("repository"), "https://git.ixinb.com/xinb/ic-skills")
         self.assertEqual(data.get("homepage"), "https://sinkagi.com/zh/ic-skills/")
-        self.assertEqual(data.get("version"), "1.2.0")
+        self.assertEqual(data.get("version"), "1.2.1")
         self.assertEqual(data.get("skill_count"), 13)
         self.assertIn("opencode", data.get("targets", {}))
         self.assertIn("dsh", data.get("targets", {}))
+        self.assertIn("cursor-skills", data.get("targets", {}))
         self.assertIn("install.sh", data.get("install", {}).get("git", ""))
         self.assertIn("INSTALL.md", data.get("install", {}).get("prompt", ""))
+        self.assertIn("dsh plugin", data.get("install", {}).get("dsh_plugin", ""))
 
     def test_installer_list_and_skill_filter(self) -> None:
         self.assertEqual(install.main(["--list"]), 0)

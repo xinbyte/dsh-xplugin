@@ -32,7 +32,15 @@ jobs:
           sh -n install.sh
           sh install.sh --list
           sh install.sh --target all --dry-run
-          sh install.sh --target dsh,opencode --link --dry-run
+          sh install.sh --target dsh,opencode,cursor-skills --link --dry-run
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify multi-agent npm plugin compatibility and tarball
+        run: npm run verify
 
   oss-eda-primitive-regression:
     name: OSS EDA Primitive & Negative Fixture Regression

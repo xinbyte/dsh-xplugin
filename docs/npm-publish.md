@@ -21,7 +21,7 @@
 | `dsh-gitea-cli` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
 | `dsh-ssh-key-guard` | 0.6.0 | 已发布（随包附带 CHANGELOG） |
 | `dsh-terminal-appearance` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
-| `ic-skills` | 1.2.0 | 已发布（2026-12-25；单 npm 包多 Agent 插件封装，随包附带 CHANGELOG） |
+| `ic-skills` | 1.2.1 | 已发布（2026-12-25；同步上游 v1.2.1：Agent Plugins 1.1.0、DSH registerProvider、OpenCode v2 与 Cursor `cursor-skills`） |
 
 `ic-skills` 也是 DSH bundle，其 `cordis.patch.yml` 声明 `ic-skills/dsh`；其余四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
@@ -32,7 +32,7 @@
 
 ### `ic-skills` 防御性占位包（2026-12-25）
 
-- `icskill@1.2.0` 已发布：它通过 `dependencies: { "ic-skills": "1.2.0" }` 真正依赖主包，并在 README 中标明是官方防混淆占位包，入口转发主包的 OpenCode/DSH 入口。
+- `icskill@1.2.1` 已发布：它通过 `dependencies: { "ic-skills": "1.2.1" }` 真正依赖主包，并在 README 中标明是官方防混淆占位包，入口转发主包的 OpenCode/DSH 入口。
 - `icskills`、`ic-skill` 无 scope 名称被 npm 以 `403 Package name too similar` 拒绝（分别与 `ic-skills`、`icskill` 相似）；npm 建议必要时使用 `@xinbyte/icskills`、`@xinbyte/ic-skill`。本地包目录保留在 `plugins/ic-skills/defensive/`，无 scope 的相似名由 npm 策略阻止他人抢占。
 
 ## 1. 一次性准备

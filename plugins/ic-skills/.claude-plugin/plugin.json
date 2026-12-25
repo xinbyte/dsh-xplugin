@@ -1,11 +1,11 @@
 {
-  "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
   "name": "ic-skills",
   "displayName": "IC Skills",
-  "version": "1.2.0",
-  "description": "数字 IC 前端设计全流程 Agent Skills：Spec、微架构、可视化、CSR、总线、RTL、Lint、综合预检、CDC/RDC、UPF、SoC 集成、SDC 与评审交付。",
+  "version": "1.2.1",
+  "description": "Digital IC front-end design Agent Skills covering microarchitecture spec, waveforms, SystemRDL CSR, bus protocols, SV-2017 RTL, read-only lint/synth/CDC gates, UPF, SoC integration, SDC intent, smoke TB, and handoff.",
   "author": {
     "name": "xinb",
+    "email": "hi@sinkagi.com",
     "url": "https://git.ixinb.com/xinb"
   },
   "homepage": "https://sinkagi.com/zh/ic-skills/",
@@ -14,10 +14,13 @@
   "keywords": [
     "ic",
     "digital-ic",
+    "rtl",
+    "systemverilog",
     "frontend-design",
     "agent-skills"
   ],
-  "skills": [
-    "./skills/"
-  ]
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://sinkagi.com/zh/docs/ic-skills/",
+  "supportUrl": "https://git.ixinb.com/xinb/ic-skills/issues",
+  "defaultEnabled": true
 }

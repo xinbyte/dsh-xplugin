@@ -1,15 +1,20 @@
 {
   "name": "ic-skills",
-  "version": "1.2.0",
-  "description": "数字 IC 前端设计全流程 Agent Skills：单一 npm 包原生兼容 Claude Code、Cursor、Antigravity、Codex、OpenCode 与 DeepSeek Harness (DSH)。",
+  "version": "1.2.1",
+  "description": "数字 IC 前端设计全流程 Agent Skills：单一 npm 包原生兼容 DeepSeek Harness (DSH)、OpenCode v2、Claude Code、Cursor、Codex 与 Antigravity。",
+  "icon": "./icon.svg",
   "type": "module",
   "bin": {
-    "ic-skills": "./bin/ic-skills.mjs"
+    "ic-skills": "./cli/ic-skills.mjs"
   },
   "exports": {
     ".": "./adapters/opencode.mjs",
+    "./server": "./adapters/opencode.mjs",
     "./dsh": "./adapters/dsh.mjs",
-    "./cordis.patch.yml": "./cordis.patch.yml"
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "skills/",
@@ -19,7 +24,10 @@
     "tools/",
     "mcp/",
     "adapters/",
-    "bin/",
+    "cli/",
+    "assets/",
+    "locale/*.json",
+    "icon.svg",
     "install.sh",
     "INSTALL.md",
     "plugin.json",
@@ -28,7 +36,11 @@
     "skills-manifest.json",
     "CHANGELOG.md",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "!**/__pycache__/**",
+    "!**/*.pyc",
+    "!**/*.pyo",
+    "!**/.DS_Store"
   ],
   "dependencies": {},
   "peerDependencies": {
@@ -46,6 +58,12 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "dsh": "^0.3.0-rc.4",
+      "dshReleases": {
+        "0.3.0-rc.4": "compatible"
+      }
     }
   },
   "engines": {
@@ -71,6 +89,7 @@
     "digital-ic",
     "frontend-design",
     "agent-skills",
+    "agent-plugins",
     "claude-code",
     "cursor",
     "antigravity",

@@ -300,6 +300,7 @@ function checkFilesField(packageFiles, packedPaths, plugin) {
   const problems = []
   for (const rawEntry of packageFiles) {
     const entry = rawEntry.replace(/^\.\//, '').replace(/\/+$/, '')
+    if (entry.startsWith('!')) continue
     if (entry === '') continue
     if (!entry.includes('*') && !entry.includes('?')) {
       const asDirectory = [...packedPaths].some((path) => path.startsWith(`${entry}/`))

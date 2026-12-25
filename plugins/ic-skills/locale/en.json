@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "IC Skills Digital Front-End",
+    "description": "Provides 13 digital IC front-end Agent Skills (spec, CSR, bus, RTL, read-only lint/synth/CDC review gates, UPF, SoC integration, and handoff) with stdlib verification engines and golden primitives."
+  }
+}

@@ -1,57 +1,38 @@
 #!/usr/bin/env node
+/**
+ * Zero-dependency conformance verification suite for ic-skills multi-agent npm package.
+ *
+ * Strictly checks compatibility against official published specifications:
+ *   - Agent Plugins 1.1.0 (https://agent-plugins.org/specification)
+ *   - Claude Code Plugin Manifest (https://code.claude.com/docs/en/plugins/manifest-reference)
+ *   - DeepSeek Harness (DSH) Bundled Skill Provider & Cordis Patch
+ *   - OpenCode v2 Server Plugin API (ctx.skill.transform replayability & override safety)
+ *   - Cursor Native Agent Skills (.cursor/skills/) & Legacy Rules (.cursor/rules/*.mdc)
+ *   - Standalone CLI (cli/ic-skills.mjs), zero-Python install.sh in packed npm tarball,
+ *     and IC_SKILLS_ROOT script resolution for copied skills.
+ */
 
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
-  lstatSync,
   statSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const SKILLS_DIR = join(ROOT, 'skills')
-const AGENT_PLUGIN_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
-const CLAUDE_PLUGIN_SCHEMA = 'https://www.schemastore.org/claude-code-plugin-manifest.json'
-const EXPECTED_SKILL_NAMES = [
-  'fe-bus-protocol',
-  'fe-cdc-rdc-review',
-  'fe-csr-rdl',
-  'fe-diagram-wave',
-  'fe-lint-gate',
-  'fe-lowpower-upf',
-  'fe-review-handoff',
-  'fe-rtl-design',
-  'fe-sdc-intent',
-  'fe-soc-integrate',
-  'fe-spec-arch',
-  'fe-synth-readiness',
-  'fe-unit-smoke-tb',
-]
-const REQUIRED_PACKAGE_FILES = [
-  'skills/',
-  'shared/',
-  'primitives/',
-  'engine/',
-  'tools/',
-  'mcp/',
-  'adapters/',
-  'bin/',
-  'install.sh',
-  'INSTALL.md',
-  'plugin.json',
-  '.claude-plugin/',
-  'cordis.patch.yml',
-  'LICENSE',
-  'README.md',
-]
-const AGENT_PLUGIN_ALLOWED_KEYS = new Set([
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const EXPECTED_SKILL_COUNT = 13
+
+const AGENT_PLUGINS_1_1_ALLOWED_KEYS = new Set([
   '$schema',
   'name',
   'displayName',
@@ -61,559 +42,567 @@ const AGENT_PLUGIN_ALLOWED_KEYS = new Set([
   'homepage',
   'repository',
   'license',
+  'keywords',
   'privacyPolicyUrl',
   'termsOfServiceUrl',
-  'keywords',
-  'extensions',
 ])
-const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const PLUGIN_NAME_RE = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
-const failures = []
-const passes = []
 
-function check(condition, message) {
-  if (condition) {
-    passes.push(message)
-    return true
-  }
-  failures.push(message)
-  return false
+const AGENT_PLUGINS_AUTHOR_KEYS = new Set(['name', 'email', 'url'])
+const CLAUDE_RESERVED_NAMES = new Set(['claude', 'anthropic', 'official', 'plugin', 'plugins'])
+const KEBAB_CASE_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+
+function readJson(relPath) {
+  return JSON.parse(readFileSync(join(ROOT, relPath), 'utf8'))
 }
 
-function readJson(file, label) {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8'))
-  } catch (error) {
-    check(false, `${label}: invalid JSON (${error.message})`)
-    return undefined
-  }
+function runCmd(cmd, args, options = {}) {
+  return execFileSync(cmd, args, {
+    cwd: options.cwd ?? ROOT,
+    env: options.env ?? process.env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
 }
 
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+async function testPackageAndDshMetadata() {
+  const pkg = readJson('package.json')
+  const manifest = readJson('skills-manifest.json')
 
-function isInsideRoot(file, root = ROOT) {
-  const resolved = resolve(file)
-  const resolvedRoot = resolve(root)
-  return resolved === resolvedRoot || resolved.startsWith(`${resolvedRoot}/`)
-}
+  assert.equal(pkg.name, 'ic-skills')
+  assert.equal(pkg.type, 'module')
+  assert.equal(pkg.license, 'Apache-2.0')
+  assert.equal(pkg.icon, './icon.svg')
+  assert.equal(pkg.bin?.['ic-skills'], './cli/ic-skills.mjs')
+  assert.deepEqual(pkg.dependencies ?? {}, {}, 'package must have zero runtime dependencies')
+  assert.equal(manifest.version, pkg.version, 'skills-manifest.json version must match package.json')
+  assert.equal(manifest.skill_count, EXPECTED_SKILL_COUNT)
 
-function validateAgentPluginManifest(manifest, packageJson) {
-  check(isPlainObject(manifest), 'plugin.json: top-level value must be an object')
-  if (!isPlainObject(manifest)) return
-
-  for (const key of Object.keys(manifest)) {
-    check(AGENT_PLUGIN_ALLOWED_KEYS.has(key), `plugin.json: unknown top-level field "${key}" is not allowed`)
-  }
-  check(
-    manifest.$schema === AGENT_PLUGIN_SCHEMA,
-    `plugin.json: $schema must be ${AGENT_PLUGIN_SCHEMA}`,
-  )
-  check(typeof manifest.name === 'string', 'plugin.json: name must be a string')
-  if (typeof manifest.name === 'string') {
-    check(
-      manifest.name.length >= 1 && manifest.name.length <= 64,
-      'plugin.json: name length must be 1..64',
-    )
-    check(PLUGIN_NAME_RE.test(manifest.name), 'plugin.json: name violates Agent Plugins naming rules')
-  }
-  for (const key of [
-    'displayName',
-    'version',
-    'description',
-    'homepage',
-    'repository',
-    'license',
-    'privacyPolicyUrl',
-    'termsOfServiceUrl',
+  for (const [subpath, target] of [
+    ['.', './adapters/opencode.mjs'],
+    ['./server', './adapters/opencode.mjs'],
+    ['./dsh', './adapters/dsh.mjs'],
+    ['./cordis.patch.yml', './cordis.patch.yml'],
+    ['./package.json', './package.json'],
+    ['./locale/*.json', './locale/*.json'],
+    ['./icon', './icon.svg'],
   ]) {
-    if (manifest[key] !== undefined) {
-      check(typeof manifest[key] === 'string', `plugin.json: ${key} must be a string`)
+    assert.equal(pkg.exports?.[subpath], target, `exports["${subpath}"] mismatch`)
+    if (!target.includes('*')) {
+      assert.ok(existsSync(join(ROOT, target)), `export target missing: ${target}`)
     }
   }
-  if (manifest.author !== undefined) {
-    check(isPlainObject(manifest.author), 'plugin.json: author must be an object')
-    if (isPlainObject(manifest.author)) {
-      for (const key of Object.keys(manifest.author)) {
-        check(
-          ['name', 'email', 'url'].includes(key),
-          `plugin.json: author.${key} is not an allowed field`,
-        )
-      }
-      for (const key of ['name', 'email', 'url']) {
-        if (manifest.author[key] !== undefined) {
-          check(typeof manifest.author[key] === 'string', `plugin.json: author.${key} must be a string`)
-        }
-      }
-    }
-  }
-  if (manifest.keywords !== undefined) {
-    check(Array.isArray(manifest.keywords), 'plugin.json: keywords must be an array')
-    if (Array.isArray(manifest.keywords)) {
-      check(
-        manifest.keywords.every((item) => typeof item === 'string'),
-        'plugin.json: keywords must contain only strings',
-      )
-    }
-  }
-  if (manifest.extensions !== undefined) {
-    check(isPlainObject(manifest.extensions), 'plugin.json: extensions must be an object')
-    if (isPlainObject(manifest.extensions)) {
-      check(
-        Object.values(manifest.extensions).every((value) => isPlainObject(value)),
-        'plugin.json: every extension namespace value must be an object',
-      )
-    }
-  }
-  check(
-    manifest.name === packageJson.name,
-    `plugin.json: name must match package.json name "${packageJson.name}"`,
-  )
-  check(
-    manifest.version === packageJson.version,
-    `plugin.json: version must match package.json version "${packageJson.version}"`,
-  )
-  check(!existsSync(join(ROOT, 'mcp.json')), 'plugin.json: pure-skills package must not contain root mcp.json')
-  check(
-    !manifest.skills && !manifest.mcpServers,
-    'plugin.json: portable Agent Plugins manifest must not use client-specific skills/mcpServers fields',
-  )
-}
 
-function validateClaudeManifest(manifest, packageJson) {
-  check(isPlainObject(manifest), '.claude-plugin/plugin.json: top-level value must be an object')
-  if (!isPlainObject(manifest)) return
-  check(manifest.$schema === CLAUDE_PLUGIN_SCHEMA, `.claude-plugin/plugin.json: $schema must be ${CLAUDE_PLUGIN_SCHEMA}`)
-  check(manifest.name === packageJson.name, '.claude-plugin/plugin.json: name must match package.json')
-  check(manifest.version === packageJson.version, '.claude-plugin/plugin.json: version must match package.json')
-  check(typeof manifest.description === 'string' && manifest.description.length > 0, '.claude-plugin/plugin.json: description is required')
-  const skillPaths = Array.isArray(manifest.skills) ? manifest.skills : [manifest.skills]
-  check(skillPaths.length > 0 && skillPaths.every((value) => typeof value === 'string'), '.claude-plugin/plugin.json: skills must declare at least one path')
-  for (const value of skillPaths) {
-    if (typeof value !== 'string') continue
-    check(value.startsWith('./'), `.claude-plugin/plugin.json: skills path "${value}" must start with ./`)
-    const resolved = resolve(ROOT, value)
-    check(isInsideRoot(resolved), `.claude-plugin/plugin.json: skills path "${value}" escapes plugin root`)
-    check(existsSync(resolved) && statSync(resolved).isDirectory(), `.claude-plugin/plugin.json: skills path "${value}" must be an existing directory`)
-    if (existsSync(resolved) && resolved !== SKILLS_DIR) {
-      check(
-        readdirSync(resolved, { withFileTypes: true }).some(
-          (entry) => entry.isDirectory() && existsSync(join(resolved, entry.name, 'SKILL.md')),
-        ),
-        `.claude-plugin/plugin.json: skills path "${value}" contains skill folders`,
-      )
-    }
-  }
-  check(
-    !existsSync(join(ROOT, '.mcp.json')) && !existsSync(join(ROOT, 'hooks', 'hooks.json')),
-    'Claude manifest: pure-skills package must not contain MCP or hook components',
-  )
-}
+  assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
+  assert.equal(pkg.dsh?.compatibility?.dshReleases?.['0.3.0-rc.4'], 'compatible')
 
-function validateCordisPatch(packageJson) {
-  const patchPath = join(ROOT, 'cordis.patch.yml')
-  check(existsSync(patchPath), 'cordis.patch.yml: file exists')
-  if (!existsSync(patchPath)) return
-  const text = readFileSync(patchPath, 'utf8')
-  check(/- insert\s*:/.test(text), 'cordis.patch.yml: uses the Cordis insert patch form')
-  check(/-\s*id:\s*ic-skills\b/.test(text), 'cordis.patch.yml: inserts plugin row id ic-skills')
-  check(
-    new RegExp(
-      `(?:-\\s*)?name:\\s*${packageJson.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/dsh\\b`,
-    ).test(text),
-    'cordis.patch.yml: row name points at <pkg-name>/dsh',
-  )
-  check(
-    packageJson.dsh?.bundle?.patch === './cordis.patch.yml',
-    'package.json: dsh.bundle.patch must point to ./cordis.patch.yml',
-  )
-  check(
-    typeof packageJson.engines?.dsh === 'string' && packageJson.engines.dsh.length > 0,
-    'package.json: engines.dsh must declare the supported DSH range',
-  )
-  check(
-    packageJson.exports?.['./dsh'] === './adapters/dsh.mjs',
-    'package.json: exports["./dsh"] must map to ./adapters/dsh.mjs',
-  )
-  check(
-    packageJson.exports?.['./cordis.patch.yml'] === './cordis.patch.yml',
-    'package.json: exports["./cordis.patch.yml"] must map to ./cordis.patch.yml',
-  )
-}
+  const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
+  assert.match(patch, /\bid:\s*ic-skills\b/)
+  assert.match(patch, /\bname:\s*ic-skills\/dsh\b/)
 
-function validatePackageJson(packageJson) {
-  check(isPlainObject(packageJson), 'package.json: top-level value must be an object')
-  if (!isPlainObject(packageJson)) return
-  check(packageJson.type === 'module', 'package.json: type must be module')
-  check(packageJson.name === 'ic-skills', 'package.json: name must be ic-skills')
-  check(packageJson.version === '1.2.0', 'package.json: version must be 1.2.0')
-  check(
-    isPlainObject(packageJson.dependencies) && Object.keys(packageJson.dependencies).length === 0,
-    'package.json: dependencies must be exactly {}',
-  )
-  check(
-    packageJson.peerDependencies?.['@opencode/plugin'] === '^2.6.7',
-    'package.json: peerDependencies must declare @opencode/plugin ^2.6.7',
-  )
-  check(
-    packageJson.peerDependencies?.['@deepseek-ai/cordis'] === '^4.2.1',
-    'package.json: peerDependencies must declare @deepseek-ai/cordis ^4.2.1',
-  )
-  for (const peer of ['@opencode/plugin', '@deepseek-ai/cordis']) {
-    check(
-      packageJson.peerDependenciesMeta?.[peer]?.optional === true,
-      `package.json: peerDependenciesMeta["${peer}"].optional must be true`,
+  for (const lang of ['zh', 'en']) {
+    const loc = readJson(`locale/${lang}.json`)
+    assert.ok(typeof loc?.meta?.title === 'string' && loc.meta.title.length > 0, `locale/${lang}.json missing meta.title`)
+    assert.ok(
+      typeof loc?.meta?.description === 'string' && loc.meta.description.length > 0,
+      `locale/${lang}.json missing meta.description`,
     )
   }
-  check(
-    packageJson.exports?.['.'] === './adapters/opencode.mjs',
-    'package.json: exports["."] must map to ./adapters/opencode.mjs',
-  )
-  check(
-    packageJson.bin?.['ic-skills'] === './bin/ic-skills.mjs',
-    'package.json: bin.ic-skills must map to ./bin/ic-skills.mjs',
-  )
-  check(
-    Array.isArray(packageJson.files) &&
-      REQUIRED_PACKAGE_FILES.every((entry) => packageJson.files.includes(entry)),
-    'package.json: files must explicitly include every required package asset',
-  )
-  check(packageJson.files?.includes('CHANGELOG.md'), 'package.json: files must include CHANGELOG.md')
-  const binPath = join(ROOT, 'bin', 'ic-skills.mjs')
-  if (existsSync(binPath)) {
-    const source = readFileSync(binPath, 'utf8')
-    check(source.startsWith('#!/usr/bin/env node\n'), 'bin/ic-skills.mjs: first line must be #!/usr/bin/env node')
-    check((statSync(binPath).mode & 0o111) !== 0, 'bin/ic-skills.mjs: must be executable')
-  } else {
-    check(false, 'bin/ic-skills.mjs: file exists')
-  }
+
+  const rootIcon = readFileSync(join(ROOT, 'icon.svg'), 'utf8')
+  assert.match(rootIcon, /<svg\b/)
+
+  return pkg
 }
 
-function validateSkills() {
-  const manifest = readJson(join(ROOT, 'skills-manifest.json'), 'skills-manifest.json')
-  if (isPlainObject(manifest)) {
-    check(manifest.skill_count === 13, 'skills-manifest.json: skill_count must be 13')
-    check(Array.isArray(manifest.skills) && manifest.skills.length === 13, 'skills-manifest.json: must list 13 skills')
-    const names = Array.isArray(manifest.skills) ? manifest.skills.map((item) => item.name).sort() : []
-    check(
-      JSON.stringify(names) === JSON.stringify(EXPECTED_SKILL_NAMES),
-      'skills-manifest.json: skill names must match the 13 expected front-end skills',
+async function testAgentPlugins110(pkg) {
+  const plugin = readJson('plugin.json')
+  assert.equal(plugin.$schema, 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json')
+  assert.equal(plugin.name, pkg.name)
+  assert.ok(KEBAB_CASE_RE.test(plugin.name) && plugin.name.length <= 64)
+  assert.equal(plugin.version, pkg.version)
+  assert.ok(typeof plugin.displayName === 'string' && plugin.displayName.length > 0)
+  assert.ok(typeof plugin.description === 'string' && plugin.description.length > 0)
+
+  for (const key of Object.keys(plugin)) {
+    assert.ok(
+      AGENT_PLUGINS_1_1_ALLOWED_KEYS.has(key),
+      `plugin.json contains unexpected key "${key}" rejected by Agent Plugins 1.1.0 closed schema`,
     )
   }
-  const dirs = existsSync(SKILLS_DIR)
-    ? readdirSync(SKILLS_DIR, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-        .map((entry) => entry.name)
-        .sort()
-    : []
-  check(JSON.stringify(dirs) === JSON.stringify(EXPECTED_SKILL_NAMES), `skills/: must contain exactly the 13 expected skills (found ${dirs.length})`)
-  for (const name of EXPECTED_SKILL_NAMES) {
-    const dir = join(SKILLS_DIR, name)
-    check(existsSync(join(dir, 'SKILL.md')), `skills/${name}/SKILL.md: exists`)
-    check(existsSync(join(dir, 'RULES.md')), `skills/${name}/RULES.md: exists`)
-    check(existsSync(join(dir, 'references')) && existsSync(join(dir, 'templates')), `skills/${name}/references and templates: exist`)
-    const source = existsSync(join(dir, 'SKILL.md')) ? readFileSync(join(dir, 'SKILL.md'), 'utf8') : ''
-    check(source.startsWith('---\n'), `skills/${name}/SKILL.md: starts with YAML frontmatter`)
-    check(source.includes(`\nname: ${name}\n`), `skills/${name}/SKILL.md: frontmatter name matches directory`)
-    check(SKILL_NAME_RE.test(name), `skills/${name}: kebab-case directory name`)
+
+  assert.equal(typeof plugin.author, 'object')
+  assert.ok(typeof plugin.author.name === 'string' && plugin.author.name.length > 0)
+  for (const key of Object.keys(plugin.author)) {
+    assert.ok(
+      AGENT_PLUGINS_AUTHOR_KEYS.has(key),
+      `plugin.json author contains unexpected key "${key}"`,
+    )
   }
+
+  // Agent Plugins 1.1.0 §4.3.1: assets/ MUST only contain icon assets.
+  const assetsDir = join(ROOT, 'assets')
+  const assetEntries = readdirSync(assetsDir).sort()
+  assert.deepEqual(
+    assetEntries,
+    ['icon.png', 'icon.svg'],
+    `assets/ must contain only icon.png and icon.svg, got: ${assetEntries.join(', ')}`,
+  )
+
+  const png = readFileSync(join(assetsDir, 'icon.png'))
+  assert.deepEqual(
+    [...png.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'assets/icon.png must have valid PNG signature',
+  )
+  assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR')
+  const width = png.readUInt32BE(16)
+  const height = png.readUInt32BE(20)
+  assert.equal(width, 512, `assets/icon.png width should be 512, got ${width}`)
+  assert.equal(height, 512, `assets/icon.png height should be 512, got ${height}`)
+
+  const svg = readFileSync(join(assetsDir, 'icon.svg'), 'utf8')
+  assert.match(svg, /<svg\b/)
 }
 
-function validateAdapterIsolation(relativeFile, forbiddenSpecifier) {
-  const file = join(ROOT, relativeFile)
-  check(existsSync(file), `${relativeFile}: file exists`)
-  if (!existsSync(file)) return ''
-  const source = readFileSync(file, 'utf8')
-  const importSpecifiers = [...source.matchAll(/^\s*import\s+(?:[^'"]+\s+from\s+)?['"]([^'"]+)['"]/gm)].map(
-    (match) => match[1],
+async function testClaudeCodePlugin(pkg) {
+  // Claude Code spec: root bin/ directory causes claude.ai and Cowork to reject installation.
+  assert.equal(
+    existsSync(join(ROOT, 'bin')),
+    false,
+    'Repo root MUST NOT contain bin/ directory (blocks claude.ai / Cowork plugin install)',
   )
-  check(
-    importSpecifiers.every((specifier) => specifier.startsWith('node:') || specifier.startsWith('.')),
-    `${relativeFile}: imports only Node built-ins or local modules`,
+
+  const claudePlugin = readJson('.claude-plugin/plugin.json')
+  assert.equal(claudePlugin.name, pkg.name)
+  assert.ok(KEBAB_CASE_RE.test(claudePlugin.name))
+  assert.equal(CLAUDE_RESERVED_NAMES.has(claudePlugin.name), false)
+  assert.equal(claudePlugin.version, pkg.version)
+  assert.equal(
+    'skills' in claudePlugin,
+    false,
+    '.claude-plugin/plugin.json must not declare redundant "skills" override for default skills/',
   )
-  check(
-    !source.includes(forbiddenSpecifier),
-    `${relativeFile}: must not import or reference ${forbiddenSpecifier}`,
+  assert.equal(
+    'engines' in claudePlugin,
+    false,
+    '.claude-plugin/plugin.json must omit "engines" for Claude Code v2.0.15-v2.1.75 compatibility',
   )
-  return source
+  assert.ok(typeof claudePlugin.icon === 'string' && claudePlugin.icon.startsWith('./'))
+  assert.ok(existsSync(join(ROOT, claudePlugin.icon)), `.claude-plugin icon missing: ${claudePlugin.icon}`)
 }
 
-async function validateAdapters() {
-  validateAdapterIsolation('adapters/opencode.mjs', '@deepseek-ai/cordis')
-  validateAdapterIsolation('adapters/dsh.mjs', '@opencode/plugin')
+async function testDshAdapter(moduleUrl, expectedRoot) {
+  const dsh = await import(moduleUrl)
+  assert.equal(dsh.name, 'ic-skills')
+  assert.deepEqual(dsh.inject, ['skills'])
+  assert.equal(dsh.BUNDLED_SKILL_RANK, 600)
+  assert.equal(dsh.PACKAGE_ROOT, expectedRoot)
 
-  const stamp = Date.now()
-  const opencode = await import(`${pathToFileURL(join(ROOT, 'adapters', 'opencode.mjs')).href}?v=${stamp}`)
-  const dsh = await import(`${pathToFileURL(join(ROOT, 'adapters', 'dsh.mjs')).href}?v=${stamp}`)
-
-  check(opencode.default?.id === 'ic-skills', 'adapters/opencode.mjs: default export has id ic-skills')
-  check(typeof opencode.default?.setup === 'function', 'adapters/opencode.mjs: default export exposes setup(ctx)')
-
-  const added = []
-  let disposed = false
-  const opencodeContext = {
-    skill: {
-      async transform(callback) {
-        const entries = new Map()
-        const editor = {
-          list: () => [...entries.values()],
-          get: (id) => entries.get(id),
-          add: (skill) => {
-            if (entries.has(skill.id)) throw new Error(`duplicate skill ${skill.id}`)
-            entries.set(skill.id, skill)
-          },
-          update: (id, updater) => {
-            const current = entries.get(id)
-            if (!current) throw new Error(`unknown skill ${id}`)
-            const draft = structuredClone(current)
-            updater(draft)
-            entries.set(id, draft)
-          },
-          remove: (id) => entries.delete(id),
-        }
-        callback(editor)
-        added.splice(0, added.length, ...entries.values())
-        return {
-          async dispose() {
-            disposed = true
-            added.length = 0
-          },
+  // 1. Modern DSH registerProvider() path (lazy bundled skills, rank 600).
+  let providerFactory = null
+  let providerDisposed = false
+  const disposeProvider = dsh.apply({
+    skills: {
+      registerProvider(factory) {
+        providerFactory = factory
+        return () => {
+          providerDisposed = true
         }
       },
     },
+  })
+  assert.equal(typeof providerFactory, 'function')
+  const provider = providerFactory()
+  assert.equal(provider.name, 'ic-skills')
+  const candidates = await provider.list()
+  assert.equal(candidates.length, EXPECTED_SKILL_COUNT)
+  for (const c of candidates) {
+    assert.equal(c.rank, 600)
+    assert.equal(c.source, 'bundled')
+    assert.equal(c.provider, 'ic-skills')
+    assert.equal(c.resourceBase?.kind, 'directory')
+    assert.equal(c.metadata?.packageRoot, expectedRoot)
+    assert.ok(existsSync(c.path))
   }
-  const opencodeCleanup = await opencode.default.setup(opencodeContext)
-  check(added.length === 13, `adapters/opencode.mjs: registers all 13 skills (registered ${added.length})`)
-  check(
-    JSON.stringify(added.map((skill) => skill.id).sort()) === JSON.stringify(EXPECTED_SKILL_NAMES),
-    'adapters/opencode.mjs: registered skill ids match the 13 expected skills',
-  )
-  check(
-    added.every(
-      (skill) =>
-        typeof skill.name === 'string' &&
-        typeof skill.description === 'string' &&
-        skill.description.length > 0 &&
-        typeof skill.content === 'string' &&
-        skill.content.length > 0 &&
-        isAbsolute(skill.path) &&
-        existsSync(skill.path) &&
-        !skill.content.startsWith('---'),
-    ),
-    'adapters/opencode.mjs: every skill has description, absolute existing path, and body-only content',
-  )
-  await opencodeCleanup?.()
-  check(disposed, 'adapters/opencode.mjs: cleanup disposes the skill transform registration')
+  const lintCandidate = candidates.find((c) => c.name === 'fe-lint-gate')
+  assert.ok(lintCandidate)
+  const loaded = await provider.get(lintCandidate)
+  assert.equal(loaded.name, 'fe-lint-gate')
+  assert.equal(loaded.source, 'bundled')
+  assert.ok(loaded.content.includes(`\`${expectedRoot}\``), 'DSH skill body must inject IC_SKILLS_ROOT')
+  assert.ok(loaded.content.includes(lintCandidate.resourceBase.path), 'DSH skill body must inject Skill Directory')
+  assert.ok(loaded.content.includes('IC_SKILLS_ROOT'))
+  disposeProvider()
+  assert.equal(providerDisposed, true)
 
-  check(dsh.name === 'ic-skills', 'adapters/dsh.mjs: exports plugin name ic-skills')
-  check(Array.isArray(dsh.inject) && dsh.inject.includes('skills'), 'adapters/dsh.mjs: inject includes skills')
-  check(typeof dsh.apply === 'function', 'adapters/dsh.mjs: exports apply(ctx)')
+  // 2. config.skills filtering & validation.
+  let filteredFactory = null
+  dsh.apply(
+    {
+      skills: {
+        registerProvider(factory) {
+          filteredFactory = factory
+          return () => {}
+        },
+      },
+    },
+    { skills: ['fe-lint-gate', 'fe-cdc-rdc-review'] },
+  )
+  const filteredCandidates = await filteredFactory().list()
+  assert.deepEqual(
+    filteredCandidates.map((c) => c.name),
+    ['fe-cdc-rdc-review', 'fe-lint-gate'],
+  )
+  assert.throws(
+    () =>
+      dsh.apply(
+        { skills: { registerProvider: () => () => {} } },
+        { skills: ['non-existent-skill'] },
+      ),
+    /unknown skill/i,
+  )
 
-  const registrations = []
-  const dshContext = {
-    effect(callback) {
-      return callback()
+  // 3. Fallback ctx.skills.register() path with rollback & ctx.effect().
+  const registered = new Map()
+  let effectUsed = false
+  const fallbackDispose = dsh.apply({
+    effect(fn) {
+      effectUsed = true
+      return fn()
     },
     skills: {
-      register(skill) {
-        registrations.push(skill)
-        return () => {
-          const index = registrations.indexOf(skill)
-          if (index >= 0) registrations.splice(index, 1)
+      register(entry) {
+        registered.set(entry.name, entry)
+        return () => registered.delete(entry.name)
+      },
+    },
+  })
+  assert.equal(effectUsed, true)
+  assert.equal(registered.size, EXPECTED_SKILL_COUNT)
+  assert.ok(registered.get('fe-lint-gate').content.includes(expectedRoot))
+  fallbackDispose()
+  assert.equal(registered.size, 0)
+
+  // Rollback on failure mid-registration.
+  const partial = new Map()
+  assert.throws(
+    () =>
+      dsh.apply({
+        skills: {
+          register(entry) {
+            if (partial.size === 3) throw new Error('boom')
+            partial.set(entry.name, entry)
+            return () => partial.delete(entry.name)
+          },
+        },
+      }),
+    /boom/,
+  )
+  assert.equal(partial.size, 0, 'failed fallback registration must roll back prior entries')
+}
+
+async function testOpenCodeAdapter(moduleUrl, expectedRoot) {
+  const mod = await import(moduleUrl)
+  const plugin = mod.default
+  assert.equal(plugin.id, 'ic-skills')
+  assert.equal(typeof plugin.setup, 'function')
+  assert.equal(mod.PACKAGE_ROOT, expectedRoot)
+
+  // 1. Register synchronous replayable transform + preserve user/project overrides.
+  let transformFn = null
+  let disposed = false
+  const cleanup = await plugin.setup({
+    skill: {
+      transform(fn) {
+        transformFn = fn
+        return {
+          dispose() {
+            disposed = true
+          },
         }
       },
     },
-    logger: { warn() {} },
-  }
-  const dshCleanup = dsh.apply(dshContext)
-  check(registrations.length === 13, `adapters/dsh.mjs: registers all 13 skills (registered ${registrations.length})`)
-  check(
-    JSON.stringify(registrations.map((skill) => skill.name).sort()) ===
-      JSON.stringify(EXPECTED_SKILL_NAMES),
-    'adapters/dsh.mjs: registered skill names match the 13 expected skills',
-  )
-  check(
-    registrations.every(
-      (skill) =>
-        typeof skill.description === 'string' &&
-        skill.description.length > 0 &&
-        typeof skill.content === 'string' &&
-        skill.content.length > 0 &&
-        isAbsolute(skill.path) &&
-        existsSync(skill.path) &&
-        skill.resourceBase?.kind === 'directory' &&
-        existsSync(skill.resourceBase.path),
-    ),
-    'adapters/dsh.mjs: every skill has description, content, absolute path, and resourceBase directory',
-  )
-  if (typeof dshCleanup === 'function') dshCleanup()
-  check(registrations.length === 0, 'adapters/dsh.mjs: cleanup disposes all registered skills')
-}
-
-function validateCli() {
-  const cli = join(ROOT, 'bin', 'ic-skills.mjs')
-  const listOutput = execFileSync(process.execPath, [cli, '--list'], {
-    cwd: ROOT,
-    encoding: 'utf8',
   })
-  check(listOutput.includes('Available skills (13):'), 'CLI --list: reports 13 skills')
-  for (const name of EXPECTED_SKILL_NAMES) {
-    check(listOutput.includes(name), `CLI --list: includes ${name}`)
-  }
+  assert.equal(typeof transformFn, 'function')
 
-  const dryRunOutput = execFileSync(process.execPath, [cli, '--target', 'all', '--dry-run'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  })
-  check(dryRunOutput.includes('DONE: 65 item(s) planned (dry-run, mode=copy)'), 'CLI --target all --dry-run: plans 65 installs')
-  for (const target of ['claude', 'cursor', 'agents', 'dsh', 'opencode']) {
-    check(dryRunOutput.includes(`target(s): ${['claude', 'cursor', 'agents', 'dsh', 'opencode'].join(', ')}`) || dryRunOutput.includes(target), `CLI --target all --dry-run: includes ${target}`)
-  }
-
-  const tempRoot = mkdtempSync(join(tmpdir(), 'ic-skills-cli-'))
-  try {
-    const installOutput = execFileSync(
-      process.execPath,
-      [cli, '--target', 'dsh', '--dest-root', tempRoot, '--copy'],
-      { cwd: ROOT, encoding: 'utf8' },
-    )
-    check(installOutput.includes('DONE: 13 item(s) installed'), 'CLI --copy --dest-root: installs 13 skills')
-    for (const name of EXPECTED_SKILL_NAMES) {
-      check(existsSync(join(tempRoot, '.dsh', 'skills', name, 'SKILL.md')), `CLI --copy: installed skills/${name}/SKILL.md`)
-    }
-    const uninstallOutput = execFileSync(
-      process.execPath,
-      [cli, '--target', 'dsh', '--dest-root', tempRoot, '--uninstall'],
-      { cwd: ROOT, encoding: 'utf8' },
-    )
-    check(uninstallOutput.includes('DONE: 13 item(s) uninstalled'), 'CLI --uninstall: removes 13 skills')
-    for (const name of EXPECTED_SKILL_NAMES) {
-      check(!existsSync(join(tempRoot, '.dsh', 'skills', name)), `CLI --uninstall: removed skills/${name}`)
-    }
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true })
-  }
-
-  const linkRoot = mkdtempSync(join(tmpdir(), 'ic-skills-cli-link-'))
-  try {
-    execFileSync(
-      process.execPath,
-      [cli, '--target', 'agents', '--dest-root', linkRoot, '--link'],
-      { cwd: ROOT, encoding: 'utf8' },
-    )
-    const linked = join(linkRoot, '.agents', 'skills', 'fe-spec-arch')
-    check(
-      linked.startsWith(linkRoot) && lstatSync(linked).isSymbolicLink(),
-      'CLI --link: creates symlinks',
-    )
-  } finally {
-    rmSync(linkRoot, { recursive: true, force: true })
-  }
-}
-
-function npmPackDryRun() {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  const cache = join(tmpdir(), `ic-skills-npm-cache-${process.getuid?.() ?? 'user'}`)
-  mkdirSync(cache, { recursive: true })
-  let stdout
-  try {
-    stdout = execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
-      cwd: ROOT,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        npm_config_cache: process.env.npm_config_cache || cache,
-        npm_config_update_notifier: 'false',
-        npm_config_fund: 'false',
-        npm_config_audit: 'false',
-      },
+  // Replay twice to ensure determinism & override preservation.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const store = new Map([
+      [
+        'fe-lint-gate',
+        { id: 'fe-lint-gate', name: 'fe-lint-gate', content: 'USER_OVERRIDE' },
+      ],
+    ])
+    const result = transformFn({
+      get: (id) => store.get(id),
+      add: (entry) => store.set(entry.id, entry),
     })
-  } catch (error) {
-    check(false, `npm pack --dry-run: command failed (${error.message})`)
-    return
+    assert.equal(result, undefined, 'OpenCode v2 transform callback must be synchronous (non-Promise)')
+    assert.equal(store.size, EXPECTED_SKILL_COUNT)
+    assert.equal(
+      store.get('fe-lint-gate').content,
+      'USER_OVERRIDE',
+      'OpenCode adapter must preserve pre-existing user/project skill overrides',
+    )
+    const rtl = store.get('fe-rtl-design')
+    assert.ok(rtl)
+    assert.equal(rtl.autoinvoke, true)
+    assert.ok(rtl.content.includes(`\`${expectedRoot}\``))
+    assert.ok(rtl.content.includes('IC_SKILLS_ROOT'))
   }
-  let parsed
-  try {
-    parsed = JSON.parse(stdout.trim())
-  } catch (error) {
-    check(false, `npm pack --dry-run: output is not JSON (${error.message})`)
-    return
+
+  await cleanup()
+  assert.equal(disposed, true)
+
+  // 2. options.skills filter.
+  let filteredTransform = null
+  await plugin.setup({
+    options: { skills: ['fe-rtl-design'] },
+    skill: {
+      transform(fn) {
+        filteredTransform = fn
+        return { dispose() {} }
+      },
+    },
+  })
+  const filteredStore = new Map()
+  filteredTransform({
+    get: (id) => filteredStore.get(id),
+    add: (entry) => filteredStore.set(entry.id, entry),
+  })
+  assert.deepEqual([...filteredStore.keys()], ['fe-rtl-design'])
+}
+
+async function testCli(tmpBase) {
+  const cliPath = join(ROOT, 'cli', 'ic-skills.mjs')
+  const mode = statSync(cliPath).mode
+  assert.notEqual(mode & 0o111, 0, 'cli/ic-skills.mjs must have executable bit set')
+
+  const helpOut = runCmd(process.execPath, [cliPath, '--help'])
+  assert.match(helpOut, /cursor-skills/)
+
+  const listOut = runCmd(process.execPath, [cliPath, '--list'])
+  assert.match(listOut, /Available skills \(13\):/)
+  assert.match(listOut, /fe-lint-gate/)
+
+  const copyDest = join(tmpBase, 'cli-copy')
+  runCmd(process.execPath, [cliPath, '--target', 'all,cursor-skills', '--dest-root', copyDest])
+  for (const rel of [
+    '.dsh/skills/fe-lint-gate/SKILL.md',
+    '.opencode/skills/fe-lint-gate/SKILL.md',
+    '.agents/skills/fe-lint-gate/SKILL.md',
+    '.claude/skills/fe-lint-gate/SKILL.md',
+    '.cursor/skills/fe-lint-gate/SKILL.md',
+    '.cursor/rules/fe-lint-gate.mdc',
+  ]) {
+    assert.ok(existsSync(join(copyDest, rel)), `CLI copy missing ${rel}`)
   }
-  const record = Array.isArray(parsed) ? parsed[0] : parsed
-  const files = Array.isArray(record?.files)
-    ? record.files.map((entry) => (typeof entry === 'string' ? entry : entry.path)).filter(Boolean)
-    : []
-  check(files.length > 0, 'npm pack --dry-run: returned a non-empty file list')
-  const packed = new Set(files)
-  const requiredPacked = [
+
+  const mdcText = readFileSync(join(copyDest, '.cursor/rules/fe-lint-gate.mdc'), 'utf8')
+  assert.match(mdcText, /^---\ndescription: "/)
+  assert.match(mdcText, /alwaysApply: false/)
+
+  runCmd(process.execPath, [
+    cliPath,
+    '--target',
+    'all,cursor-skills',
+    '--dest-root',
+    copyDest,
+    '--uninstall',
+  ])
+  assert.equal(existsSync(join(copyDest, '.cursor/skills/fe-lint-gate')), false)
+  assert.equal(existsSync(join(copyDest, '.cursor/rules/fe-lint-gate.mdc')), false)
+
+  const linkDest = join(tmpBase, 'cli-link')
+  runCmd(process.execPath, [
+    cliPath,
+    '--target',
+    'dsh,cursor-skills',
+    '--skill',
+    'fe-lint-gate',
+    '--link',
+    '--dest-root',
+    linkDest,
+  ])
+  assert.ok(lstatSync(join(linkDest, '.dsh/skills/fe-lint-gate')).isSymbolicLink())
+  assert.ok(lstatSync(join(linkDest, '.cursor/skills/fe-lint-gate')).isSymbolicLink())
+}
+
+async function testCopiedSkillScriptsResolution(tmpBase) {
+  const isolated = join(tmpBase, 'isolated-scripts')
+  mkdirSync(isolated, { recursive: true })
+  const scripts = [
+    ['skills/fe-lint-gate/scripts/lint_excerpts.py', 'lint_excerpts.py'],
+    ['skills/fe-unit-smoke-tb/scripts/run_smoke_tb.py', 'run_smoke_tb.py'],
+  ]
+  for (const [srcRel, dstName] of scripts) {
+    const copied = join(isolated, dstName)
+    copyFileSync(join(ROOT, srcRel), copied)
+
+    // Without IC_SKILLS_ROOT, fail cleanly with actionable guidance.
+    let failedWithoutEnv = false
+    try {
+      const cleanEnv = { ...process.env }
+      delete cleanEnv.IC_SKILLS_ROOT
+      runCmd('python3', [copied, '--help'], { cwd: isolated, env: cleanEnv })
+    } catch (error) {
+      failedWithoutEnv = true
+      const stderr = String(error.stderr ?? '')
+      assert.match(stderr, /IC_SKILLS_ROOT/, `${dstName} error must instruct setting IC_SKILLS_ROOT`)
+    }
+    assert.equal(failedWithoutEnv, true, `${dstName} should fail outside repo when IC_SKILLS_ROOT is unset`)
+
+    // With IC_SKILLS_ROOT pointing to package root, --help succeeds.
+    const out = runCmd('python3', [copied, '--help'], {
+      cwd: isolated,
+      env: { ...process.env, IC_SKILLS_ROOT: ROOT },
+    })
+    assert.match(out, /usage:/i)
+  }
+}
+
+async function testPackedTarballE2E(tmpBase) {
+  const packDir = join(tmpBase, 'pack')
+  mkdirSync(packDir, { recursive: true })
+  const packStdout = runCmd('npm', ['pack', '--json', '--pack-destination', packDir])
+  const parsedPack = JSON.parse(packStdout)
+  const packInfo = Array.isArray(parsedPack)
+    ? parsedPack[0]
+    : parsedPack?.['ic-skills'] ?? Object.values(parsedPack ?? {})[0]
+  assert.ok(packInfo && packInfo.filename, 'npm pack --json must return tarball info')
+
+  const packedPaths = new Set(packInfo.files.map((f) => f.path))
+  const forbiddenPrefixes = [
+    'tests/',
+    'scripts/',
+    'evals/',
+    'examples/',
+    '.agents/',
+    '.claude/',
+    '.cursor/',
+    '.dsh/',
+    '.opencode/',
+    '.github/',
+    'bin/',
+  ]
+  for (const filePath of packedPaths) {
+    for (const prefix of forbiddenPrefixes) {
+      assert.equal(
+        filePath.startsWith(prefix),
+        false,
+        `packed tarball must not include forbidden path: ${filePath}`,
+      )
+    }
+    assert.equal(filePath.includes('__pycache__'), false, `packed tarball contains __pycache__: ${filePath}`)
+    assert.equal(filePath.endsWith('.pyc'), false, `packed tarball contains .pyc: ${filePath}`)
+  }
+
+  for (const required of [
     'package.json',
     'plugin.json',
     '.claude-plugin/plugin.json',
     'cordis.patch.yml',
-    'adapters/opencode.mjs',
+    'icon.svg',
+    'assets/icon.png',
+    'assets/icon.svg',
+    'locale/zh.json',
+    'locale/en.json',
     'adapters/dsh.mjs',
-    'bin/ic-skills.mjs',
+    'adapters/opencode.mjs',
+    'cli/ic-skills.mjs',
     'install.sh',
     'INSTALL.md',
-    'LICENSE',
-    'README.md',
     'CHANGELOG.md',
     'skills-manifest.json',
-    'mcp/mcp-presets.json',
-    'shared/glossary.md',
-    'engine/static_audit.py',
-    'tools/validate_repo.py',
-    'primitives/prim_icg.sv',
-  ]
-  for (const file of requiredPacked) {
-    check(packed.has(file), `npm pack --dry-run: includes required ${file}`)
+    'skills/fe-lint-gate/SKILL.md',
+    'engine/env_probe.py',
+    'tools/fe_assist.py',
+  ]) {
+    assert.ok(packedPaths.has(required), `packed tarball missing required file: ${required}`)
   }
-  for (const name of EXPECTED_SKILL_NAMES) {
-    check(packed.has(`skills/${name}/SKILL.md`), `npm pack --dry-run: includes skills/${name}/SKILL.md`)
+
+  const unpackDir = join(tmpBase, 'unpacked')
+  mkdirSync(unpackDir, { recursive: true })
+  runCmd('tar', ['-xzf', join(packDir, packInfo.filename), '-C', unpackDir])
+  const pkgRoot = join(unpackDir, 'package')
+  assert.equal(existsSync(join(pkgRoot, '.cursor')), false, 'unpacked npm tarball has no prebuilt .cursor/')
+
+  // 1. Test zero-Python install.sh inside unpacked npm tarball across ALL targets (including dynamic Cursor .mdc).
+  const shDest = join(tmpBase, 'tarball-sh-out')
+  runCmd('sh', [
+    join(pkgRoot, 'install.sh'),
+    '--target',
+    'all,cursor-skills',
+    '--dest-root',
+    shDest,
+  ])
+  for (const rel of [
+    '.dsh/skills/fe-lint-gate/SKILL.md',
+    '.opencode/skills/fe-lint-gate/SKILL.md',
+    '.agents/skills/fe-lint-gate/SKILL.md',
+    '.claude/skills/fe-lint-gate/SKILL.md',
+    '.cursor/skills/fe-lint-gate/SKILL.md',
+    '.cursor/rules/fe-lint-gate.mdc',
+  ]) {
+    assert.ok(existsSync(join(shDest, rel)), `tarball install.sh missing ${rel}`)
   }
-  const forbidden = files.filter(
-    (file) =>
-      /^(tests|scripts|evals|examples|defensive|\.git|node_modules|\.agents|\.claude|\.cursor|\.dsh|\.opencode|\.github)\//.test(file) ||
-      file.endsWith('.tgz') ||
-      file.endsWith('.pyc') ||
-      file.endsWith('.pyo') ||
-      file.includes('__pycache__'),
-  )
-  check(forbidden.length === 0, `npm pack --dry-run: excludes tests/scripts/cache/defensive/mirror junk (found ${forbidden.slice(0, 5).join(', ') || 'none'})`)
-  check(!packed.has('mcp.json'), 'npm pack --dry-run: excludes root mcp.json')
+  const generatedMdc = readFileSync(join(shDest, '.cursor/rules/fe-lint-gate.mdc'), 'utf8')
+  assert.match(generatedMdc, /^---\ndescription: "[^"]+"\nglobs: "\*\*\/\*\.\{sv,v,svh,rdl,sdc,upf,f\}"\nalwaysApply: false\n---/)
+  assert.match(generatedMdc, /Authority Notice/)
+  assert.match(generatedMdc, /Use when|何时使用/)
+
+  runCmd('sh', [
+    join(pkgRoot, 'install.sh'),
+    '--target',
+    'all,cursor-skills',
+    '--dest-root',
+    shDest,
+    '--uninstall',
+  ])
+  assert.equal(existsSync(join(shDest, '.cursor/rules/fe-lint-gate.mdc')), false)
+  assert.equal(existsSync(join(shDest, '.cursor/skills/fe-lint-gate')), false)
+
+  // 2. Test unpacked CLI.
+  const cliDest = join(tmpBase, 'tarball-cli-out')
+  runCmd(process.execPath, [
+    join(pkgRoot, 'cli/ic-skills.mjs'),
+    '--target',
+    'dsh,opencode,cursor,cursor-skills',
+    '--dest-root',
+    cliDest,
+  ])
+  assert.ok(existsSync(join(cliDest, '.cursor/rules/fe-rtl-design.mdc')))
+  assert.ok(existsSync(join(cliDest, '.cursor/skills/fe-rtl-design/SKILL.md')))
+
+  // 3. Test unpacked DSH & OpenCode adapters directly from extracted npm package.
+  await testDshAdapter(pathToFileURL(join(pkgRoot, 'adapters/dsh.mjs')).href, pkgRoot)
+  await testOpenCodeAdapter(pathToFileURL(join(pkgRoot, 'adapters/opencode.mjs')).href, pkgRoot)
+
+  return {
+    sizeBytes: packInfo.size,
+    unpackedSizeBytes: packInfo.unpackedSize,
+    fileCount: packInfo.entryCount ?? packInfo.files.length,
+  }
 }
 
 async function main() {
-  const packageJson = readJson(join(ROOT, 'package.json'), 'package.json')
-  if (packageJson) validatePackageJson(packageJson)
-  const agentManifest = readJson(join(ROOT, 'plugin.json'), 'plugin.json')
-  if (agentManifest) validateAgentPluginManifest(agentManifest, packageJson ?? {})
-  const claudeManifest = readJson(join(ROOT, '.claude-plugin', 'plugin.json'), '.claude-plugin/plugin.json')
-  if (claudeManifest) validateClaudeManifest(claudeManifest, packageJson ?? {})
-  validateCordisPatch(packageJson ?? {})
-  validateSkills()
-  await validateAdapters()
-  validateCli()
-  npmPackDryRun()
-
-  if (failures.length > 0) {
-    console.error(`[verify-npm-compat] FAIL (${failures.length} failure(s), ${passes.length} passed)`)
-    for (const failure of failures) console.error(`  - ${failure}`)
-    process.exitCode = 1
-    return
-  }
-  console.log(`[verify-npm-compat] PASS (${passes.length} checks)`)
-  for (const line of [
-    '  - Agent Plugins 1.0 plugin.json: valid closed manifest, 13 skills, no root mcp.json',
-    '  - Claude Code .claude-plugin/plugin.json: valid skills path',
-    '  - DSH cordis.patch.yml + engines.dsh + exports["./dsh"]: valid',
-    '  - OpenCode adapter: independently imported and registered 13 skills',
-    '  - DSH adapter: independently imported and registered 13 skills',
-    '  - CLI --list / --target all --dry-run / --copy / --link / --uninstall: valid',
-    '  - npm pack --dry-run: required assets present, no tests/scripts/cache/junk',
-  ]) {
-    console.log(line)
+  const tmpBase = mkdtempSync(join(tmpdir(), 'ic-skills-verify-'))
+  try {
+    const pkg = await testPackageAndDshMetadata()
+    await testAgentPlugins110(pkg)
+    await testClaudeCodePlugin(pkg)
+    await testDshAdapter(pathToFileURL(join(ROOT, 'adapters/dsh.mjs')).href, ROOT)
+    await testOpenCodeAdapter(pathToFileURL(join(ROOT, 'adapters/opencode.mjs')).href, ROOT)
+    await testCli(tmpBase)
+    await testCopiedSkillScriptsResolution(tmpBase)
+    const packStats = await testPackedTarballE2E(tmpBase)
+    const sizeKiB = (packStats.sizeBytes / 1024).toFixed(1)
+    console.log(
+      `NPM COMPAT PASSED: ic-skills@${pkg.version} ` +
+        `(${EXPECTED_SKILL_COUNT} skills, ${packStats.fileCount} packed files, ${sizeKiB} KiB tarball)`,
+    )
+  } finally {
+    rmSync(tmpBase, { recursive: true, force: true })
   }
 }
 

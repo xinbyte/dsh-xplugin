@@ -10,8 +10,8 @@
 
 | 包名 | 状态 | 说明 |
 |---|---|---|
-| `ic-skills` | 已发布 `1.2.0` | 主包 |
-| `icskill` | 已发布 `1.2.0` | 依赖并转发 `ic-skills@1.2.0` |
+| `ic-skills` | 已发布 `1.2.1` | 主包 |
+| `icskill` | 已发布 `1.2.1` | 依赖并转发 `ic-skills@1.2.1` |
 | `icskills` | 未发布 | npm 返回 `403 Package name too similar`（与 `ic-skills` 相似）；npm 建议使用 scoped 名 `@xinbyte/icskills` |
 | `ic-skill` | 未发布 | npm 返回 `403 Package name too similar`（与 `icskill` 相似）；npm 建议使用 scoped 名 `@xinbyte/ic-skill` |
 

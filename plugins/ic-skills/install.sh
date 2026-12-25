@@ -25,8 +25,8 @@ Usage: sh install.sh [OPTIONS]
 Zero-Python POSIX installer for ic-skills.
 
 Options:
-  --target TARGET    Target agent(s): dsh | opencode | agents | claude | cursor | all
-                     Also accepts comma-separated list, e.g. --target dsh,opencode
+  --target TARGET    Target agent(s): dsh | opencode | agents | claude | cursor | cursor-skills | all
+                     Also accepts comma-separated list, e.g. --target dsh,opencode,cursor-skills
                      (default: all)
   --skill NAME       Install/uninstall only the specified skill (repeatable)
   --copy             Copy skill files into target directories (default)
@@ -39,18 +39,20 @@ Options:
   -h, --help         Show this help message and exit
 
 User-level default paths (respecting environment overrides):
-  dsh       ${DSH_HOME:-$HOME/.dsh}/skills/<name>
-  opencode  ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/<name>
-  agents    ${DSH_AGENTS_HOME:-$HOME/.agents}/skills/<name>
-  claude    $HOME/.claude/skills/<name>
-  cursor    $HOME/.cursor/rules/<name>.mdc
+  dsh            ${DSH_HOME:-$HOME/.dsh}/skills/<name>
+  opencode       ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/<name>
+  agents         ${DSH_AGENTS_HOME:-$HOME/.agents}/skills/<name>
+  claude         $HOME/.claude/skills/<name>
+  cursor         $HOME/.cursor/rules/<name>.mdc
+  cursor-skills  $HOME/.cursor/skills/<name>
 
 Project-level paths (when --dest-root DIR is set):
-  dsh       DIR/.dsh/skills/<name>
-  opencode  DIR/.opencode/skills/<name>
-  agents    DIR/.agents/skills/<name>
-  claude    DIR/.claude/skills/<name>
-  cursor    DIR/.cursor/rules/<name>.mdc
+  dsh            DIR/.dsh/skills/<name>
+  opencode       DIR/.opencode/skills/<name>
+  agents         DIR/.agents/skills/<name>
+  claude         DIR/.claude/skills/<name>
+  cursor         DIR/.cursor/rules/<name>.mdc
+  cursor-skills  DIR/.cursor/skills/<name>
 EOF
 }
 
@@ -119,7 +121,14 @@ source_dir_for_target() {
       fi
       ;;
     cursor)
-      printf '%s' "${SCRIPT_DIR}/.cursor/rules"
+      if [ -d "${SCRIPT_DIR}/.cursor/rules" ]; then
+        printf '%s' "${SCRIPT_DIR}/.cursor/rules"
+      else
+        printf '%s' "$SKILLS_SRC"
+      fi
+      ;;
+    cursor-skills)
+      printf '%s' "$SKILLS_SRC"
       ;;
     *)
       die "Unsupported target '$1'"
@@ -133,12 +142,13 @@ dest_dir_for_target() {
     _base="$(strip_trailing_slash "$DEST_ROOT")"
     [ "$_base" = "/" ] && _base=""
     case "$_target" in
-      dsh)      printf '%s/.dsh/skills' "$_base" ;;
-      opencode) printf '%s/.opencode/skills' "$_base" ;;
-      agents)   printf '%s/.agents/skills' "$_base" ;;
-      claude)   printf '%s/.claude/skills' "$_base" ;;
-      cursor)   printf '%s/.cursor/rules' "$_base" ;;
-      *)        die "Unsupported target '$_target'" ;;
+      dsh)           printf '%s/.dsh/skills' "$_base" ;;
+      opencode)      printf '%s/.opencode/skills' "$_base" ;;
+      agents)        printf '%s/.agents/skills' "$_base" ;;
+      claude)        printf '%s/.claude/skills' "$_base" ;;
+      cursor)        printf '%s/.cursor/rules' "$_base" ;;
+      cursor-skills) printf '%s/.cursor/skills' "$_base" ;;
+      *)             die "Unsupported target '$_target'" ;;
     esac
   else
     _home="${HOME:-}"
@@ -162,6 +172,9 @@ dest_dir_for_target() {
         ;;
       cursor)
         printf '%s/.cursor/rules' "$_home"
+        ;;
+      cursor-skills)
+        printf '%s/.cursor/skills' "$_home"
         ;;
       *)
         die "Unsupported target '$_target'"
@@ -229,7 +242,7 @@ resolve_targets() {
   _resolved=""
   for _t in "$@"; do
     case "$_t" in
-      dsh|opencode|agents|claude|cursor)
+      dsh|opencode|agents|claude|cursor|cursor-skills)
         if ! in_word_list "$_t" "$_resolved"; then
           if [ -z "$_resolved" ]; then
             _resolved="$_t"
@@ -250,7 +263,7 @@ resolve_targets() {
         done
         ;;
       *)
-        die "Unsupported target '$_t'. Choose: dsh|opencode|agents|claude|cursor|all"
+        die "Unsupported target '$_t'. Choose: dsh|opencode|agents|claude|cursor|cursor-skills|all"
         ;;
     esac
   done
@@ -352,6 +365,64 @@ install_file_entry() {
       remove_existing_path "$_dst"
       cp -p -- "$_src" "$_dst"
     fi
+  fi
+}
+
+render_cursor_mdc_entry() {
+  _skill_dir="$1"
+  _skill_name="$2"
+  _dst="$3"
+  _skill_md="${_skill_dir}/SKILL.md"
+  _label="$(rel_from_root "$_skill_md")"
+  printf '%sINSTALL  %s -> %s\n' "$PREFIX" "$_label" "$_dst"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p -- "$(dirname -- "$_dst")"
+    remove_existing_path "$_dst"
+    _has_rules=0
+    [ -f "${_skill_dir}/RULES.md" ] && _has_rules=1
+    awk -v sname="$_skill_name" -v has_rules="$_has_rules" '
+      BEGIN { in_fm=0; fm_done=0; desc=""; mode="read-write"; ver="1.0.0"; body=""; started=0 }
+      NR==1 && $0=="---" { in_fm=1; next }
+      in_fm && $0=="---" { in_fm=0; fm_done=1; next }
+      in_fm {
+        if ($0 ~ /^description:/) {
+          val=$0; sub(/^description:[[:space:]]*/, "", val)
+          gsub(/^["\047]|["\047]$/, "", val)
+          gsub(/"/, "\047", val)
+          desc=val
+        } else if ($0 ~ /^mode:/) {
+          val=$0; sub(/^mode:[[:space:]]*/, "", val)
+          gsub(/^["\047]|["\047]$/, "", val)
+          mode=val
+        } else if ($0 ~ /^version:/) {
+          val=$0; sub(/^version:[[:space:]]*/, "", val)
+          gsub(/^["\047]|["\047]$/, "", val)
+          ver=val
+        }
+        next
+      }
+      fm_done {
+        if (!started && $0 ~ /^[[:space:]]*$/) next
+        started=1
+        body = (body == "" ? $0 : body "\n" $0)
+      }
+      END {
+        printf "---\n"
+        printf "description: \"%s\"\n", desc
+        printf "globs: \"**/*.{sv,v,svh,rdl,sdc,upf,f}\"\n"
+        printf "alwaysApply: false\n"
+        printf "---\n\n"
+        printf "<!-- GENERATED BY install.sh FROM skills/%s/ — DO NOT EDIT DIRECTLY -->\n\n", sname
+        printf "# Authority Notice\n"
+        if (has_rules == 1) {
+          printf "- Source of truth: `skills/%s/SKILL.md` and `skills/%s/RULES.md` (highest authority).\n", sname, sname
+        } else {
+          printf "- Source of truth: `skills/%s/SKILL.md`.\n", sname
+        }
+        printf "- Mode: `%s` | Version: `%s`\n\n", mode, ver
+        printf "%s\n", body
+      }
+    ' "$_skill_md" > "$_dst"
   fi
 }
 
@@ -523,21 +594,39 @@ for TARGET in $TARGETS; do
   fi
 
   if [ "$TARGET" = "cursor" ]; then
-    for ITEM in "$SRC_BASE"/*.mdc; do
-      [ -f "$ITEM" ] || continue
-      _base="$(basename -- "$ITEM")"
-      _name="${_base%.mdc}"
-      is_valid_skill_name "$_name" || continue
-      if [ -n "$SKILL_FILTERS" ] && ! in_word_list "$_name" "$SKILL_FILTERS"; then
-        continue
-      fi
-      if [ "$UNINSTALL" -eq 1 ]; then
-        remove_entry "${DST_BASE}/${_base}"
-      else
-        install_file_entry "$ITEM" "${DST_BASE}/${_base}"
-      fi
-      COUNT=$((COUNT + 1))
-    done
+    if [ "$SRC_BASE" = "${SCRIPT_DIR}/.cursor/rules" ]; then
+      for ITEM in "$SRC_BASE"/*.mdc; do
+        [ -f "$ITEM" ] || continue
+        _base="$(basename -- "$ITEM")"
+        _name="${_base%.mdc}"
+        is_valid_skill_name "$_name" || continue
+        if [ -n "$SKILL_FILTERS" ] && ! in_word_list "$_name" "$SKILL_FILTERS"; then
+          continue
+        fi
+        if [ "$UNINSTALL" -eq 1 ]; then
+          remove_entry "${DST_BASE}/${_base}"
+        else
+          install_file_entry "$ITEM" "${DST_BASE}/${_base}"
+        fi
+        COUNT=$((COUNT + 1))
+      done
+    else
+      for ITEM in "$SRC_BASE"/*; do
+        [ -d "$ITEM" ] || continue
+        [ -f "$ITEM/SKILL.md" ] || continue
+        _name="$(basename -- "$ITEM")"
+        is_valid_skill_name "$_name" || continue
+        if [ -n "$SKILL_FILTERS" ] && ! in_word_list "$_name" "$SKILL_FILTERS"; then
+          continue
+        fi
+        if [ "$UNINSTALL" -eq 1 ]; then
+          remove_entry "${DST_BASE}/${_name}.mdc"
+        else
+          render_cursor_mdc_entry "$ITEM" "$_name" "${DST_BASE}/${_name}.mdc"
+        fi
+        COUNT=$((COUNT + 1))
+      done
+    fi
   else
     for ITEM in "$SRC_BASE"/*; do
       [ -d "$ITEM" ] || continue

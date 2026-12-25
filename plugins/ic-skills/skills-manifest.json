@@ -1,22 +1,27 @@
 {
   "schema_version": 1,
   "name": "ic-skills",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "repository": "https://git.ixinb.com/xinb/ic-skills",
   "homepage": "https://sinkagi.com/zh/ic-skills/",
   "license": "Apache-2.0",
   "generated_by": "tools/sync_targets.py",
   "install": {
+    "dsh_plugin": "dsh plugin --profile web add ic-skills",
+    "opencode_plugin": "opencode plugin add ic-skills",
+    "npx": "npx ic-skills --target all",
     "prompt": "Clone https://git.ixinb.com/xinb/ic-skills.git, then ask your Agent to follow INSTALL.md (zero Python required).",
     "git": "git clone https://git.ixinb.com/xinb/ic-skills.git && sh ic-skills/install.sh --target all",
     "dsh": "sh ic-skills/install.sh --target dsh",
     "opencode": "sh ic-skills/install.sh --target opencode",
+    "cursor_skills": "sh ic-skills/install.sh --target cursor-skills",
     "list": "sh ic-skills/install.sh --list"
   },
   "targets": {
     "agents": ".agents/skills",
     "claude": ".claude/skills",
     "cursor": ".cursor/rules",
+    "cursor-skills": ".cursor/skills",
     "dsh": ".dsh/skills",
     "opencode": ".opencode/skills"
   },
@@ -114,7 +119,7 @@
         "verible-verilog-lint"
       ],
       "source_dir": "skills/fe-lint-gate",
-      "sha256": "4052e70211fae78de586c5b96013ab5c5811b8339ce880d8a4d364138120acc6",
+      "sha256": "f333a1cfc4a1daa533163605b4978cc7e9c639314afef9da7b5d4b545e9699ad",
       "file_count": 5
     },
     {
@@ -262,7 +267,7 @@
         "iverilog"
       ],
       "source_dir": "skills/fe-unit-smoke-tb",
-      "sha256": "92fc33e45b9834c2f041f1fc98add98366540a336e4925cfc83939e961fa0cbb",
+      "sha256": "d3f02bfd3a3528fcece31b40e9b21c69c49b52692fe6e7494752407813e24de9",
       "file_count": 5
     }
   ]

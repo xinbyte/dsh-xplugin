@@ -35,6 +35,8 @@ def _user_base_for(target: str) -> Path:
         return xdg_cfg / "opencode" / "skills"
     if target == "cursor":
         return home / ".cursor" / "rules"
+    if target == "cursor-skills":
+        return home / ".cursor" / "skills"
     raise ValueError(f"Unsupported target '{target}'")
 
 
@@ -45,6 +47,7 @@ TARGET_MAP: Dict[str, Tuple[Path, str]] = {
     "dsh": (ROOT / ".dsh" / "skills", "dir"),
     "opencode": (ROOT / ".opencode" / "skills", "dir"),
     "cursor": (ROOT / ".cursor" / "rules", "mdc"),
+    "cursor-skills": (ROOT / "skills", "dir"),
 }
 
 
@@ -65,7 +68,7 @@ def resolve_targets(target_arg: str) -> List[str]:
                 resolved.append(p)
         else:
             raise ValueError(
-                f"Unsupported target '{p}'. Choose: claude|cursor|agents|dsh|opencode|all"
+                f"Unsupported target '{p}'. Choose: claude|cursor|cursor-skills|agents|dsh|opencode|all"
             )
     return resolved
 
@@ -131,9 +134,12 @@ def plan_operations(
         src_base, kind = TARGET_MAP[t]
         user_base = _user_base_for(t)
         if dest_root is not None:
-            subdir = "rules" if t == "cursor" else "skills"
-            dotdir = f".{t}"
-            dst_base = dest_root / dotdir / subdir
+            if t == "cursor":
+                dst_base = dest_root / ".cursor" / "rules"
+            elif t == "cursor-skills":
+                dst_base = dest_root / ".cursor" / "skills"
+            else:
+                dst_base = dest_root / f".{t}" / "skills"
         else:
             dst_base = user_base
 
@@ -201,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--target",
         default="all",
-        help="Target agent(s): claude|cursor|agents|dsh|opencode|all, or comma-separated list (default: all).",
+        help="Target agent(s): claude|cursor|cursor-skills|agents|dsh|opencode|all, or comma-separated list (default: all).",
     )
     parser.add_argument(
         "--skill",
