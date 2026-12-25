@@ -2,7 +2,7 @@
 
 DSH（DeepSeek Harness）自研插件集合。每个插件都是独立 bundle，可单独安装、单独升级。
 插件介绍与文档见 <https://sinkagi.com/>，各插件独立页见下表。
-仓库公开地址：<https://github.com/xinbyte/dsh-xplugin>（日常开发在自建 Gitea 进行，GitHub 为同步镜像）。
+仓库公开地址：<https://github.com/xinbyte/dsh-xplugin>。
 
 | 插件 | 版本 | 功能 |
 |---|---|---|
@@ -53,7 +53,7 @@ node scripts/publish-npmjs.mjs
 
 - 脚本发布 `dist/` 里的 tarball，不重写包名。
 - npm 官方源的账号准备、2FA、版本规则见 [docs/npm-publish.md](docs/npm-publish.md)。
-- 历史：`scripts/publish-packages.mjs` 仍保留用于旧的自建 Gitea 包，不再作为默认安装/发布流程。
+- 历史：`scripts/publish-packages.mjs` 仍保留用于旧的包源发布，不再作为默认安装/发布流程。
 
 ## 结构
 

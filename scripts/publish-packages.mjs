@@ -35,12 +35,12 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
 }
 
-const HELP = `把 dist/ 里的插件 tarball 发布到 Gitea / Forgejo 的包注册表
+const HELP = `把 dist/ 里的插件 tarball 发布到兼容 Gitea / Forgejo 的包注册表
 
 用法：node scripts/publish-packages.mjs [选项]
 
 选项：
-  --host <url>        注册表地址（默认 https://git.ixinb.com，规范域名；git.xinb.cc 会 301 跳转并丢掉鉴权头）
+  --host <url>        注册表地址（必填，也可通过环境变量 GITEA_HOST 提供）
   --owner <name>      仓库属主（默认 xinb）
   --type <kind>       generic | npm | both（默认 generic）
   --scope <name>      npm 包 scope（默认与 owner 相同）
@@ -63,7 +63,7 @@ const HELP = `把 dist/ 里的插件 tarball 发布到 Gitea / Forgejo 的包注
 
 function parseArgs(argv) {
   const options = {
-    host: 'https://git.ixinb.com',
+    host: process.env.GITEA_HOST ?? '',
     owner: 'xinb',
     type: 'generic',
     scope: undefined,
@@ -305,10 +305,13 @@ async function main() {
     console.log(HELP)
     return
   }
+  if (!options.host) {
+    fail('缺少 --host（也可通过环境变量 GITEA_HOST 提供）')
+  }
 
   const token = process.env[options.tokenEnv]
   if (!options.dryRun && !token) {
-    fail(`环境变量 ${options.tokenEnv} 为空。请先创建 Gitea 访问令牌（write:package），然后：
+    fail(`环境变量 ${options.tokenEnv} 为空。请先创建包注册表访问令牌（write:package），然后：
       export ${options.tokenEnv}=<令牌>
     令牌不要提交到仓库，也不要贴进聊天窗口。`)
   }
@@ -328,7 +331,7 @@ async function main() {
     plugins = all.filter((plugin) => wanted.has(plugin.name))
   }
 
-  log(c.bold(`\n发布到 Gitea 包注册表：${options.host}（owner=${options.owner}，type=${options.type}）`))
+  log(c.bold(`\n发布到包注册表：${options.host}（owner=${options.owner}，type=${options.type}）`))
   note(`  插件：${plugins.map((plugin) => `${plugin.name}@${plugin.version}`).join(', ')}`)
   note(`  令牌：来自环境变量 ${options.tokenEnv}${token ? `（长度 ${token.length}，不回显）` : '（dry-run 未提供）'}`)
   if (options.dryRun) log(c.yellow('  dry-run：不发起任何请求'))

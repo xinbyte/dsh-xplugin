@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency repository validator for https://git.ixinb.com/xinb/ic-skills.
+"""Zero-dependency repository validator for https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills.
 
 Checks:
 1. Required root files and shared knowledge base files exist.

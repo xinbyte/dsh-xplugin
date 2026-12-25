@@ -84,7 +84,7 @@ class TestRepoToolsAndTemplates(unittest.TestCase):
     def test_manifest_has_canonical_metadata(self) -> None:
         manifest_path = ROOT / "skills-manifest.json"
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(data.get("repository"), "https://git.ixinb.com/xinb/ic-skills")
+        self.assertEqual(data.get("repository"), "https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills")
         self.assertEqual(data.get("homepage"), "https://sinkagi.com/zh/ic-skills/")
         self.assertEqual(data.get("version"), "1.2.1")
         self.assertEqual(data.get("skill_count"), 13)

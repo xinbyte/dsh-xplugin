@@ -1,6 +1,6 @@
 # 架构设计说明（ARCHITECTURE）
 
-本仓库为 **数字 IC 前端设计全流程 Agent Skills 体系**（`git.ixinb.com/xinb/ic-skills`），采用 **Apache-2.0** 协议发布，面向 ASIC / SoC / 大型 FPGA 资深数字前端工程师与主流 AI Coding Agent。
+本仓库为 **数字 IC 前端设计全流程 Agent Skills 体系**（`github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills`），采用 **Apache-2.0** 协议发布，面向 ASIC / SoC / 大型 FPGA 资深数字前端工程师与主流 AI Coding Agent。
 
 ## 1. 核心架构决策记录（ADR）
 

@@ -7,10 +7,10 @@
   "author": {
     "name": "xinb",
     "email": "hi@sinkagi.com",
-    "url": "https://git.ixinb.com/xinb"
+    "url": "https://github.com/xinbyte"
   },
   "homepage": "https://sinkagi.com/zh/ic-skills/",
-  "repository": "https://git.ixinb.com/xinb/ic-skills",
+  "repository": "https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills",
   "license": "Apache-2.0",
   "keywords": [
     "ic",

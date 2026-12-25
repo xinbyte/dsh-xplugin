@@ -105,10 +105,10 @@ python3 tools/fe_assist.py calc --fifo-depth 5 --addr-map 0x0F00 512 --bitwidth 
 直接粘贴给你的 DSH / OpenCode / Claude Code / Cursor / Antigravity / Codex：
 
 ```text
-请安装 ic-skills（https://git.ixinb.com/xinb/ic-skills.git），全程不要使用 Python：
+请安装 ic-skills（https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills），全程不要使用 Python：
 1. 克隆到持久目录（如 ~/.local/share/ic-skills；若已有本地克隆则直接复用，勿装进仓库自身）。
 2. 自动识别当前 Agent（dsh / opencode / agents / claude / cursor / cursor-skills），先执行
-   sh <repo>/install.sh --target <target> --link --dry-run 预览，确认无冲突后去掉 --dry-run 安装。
+   sh <repo>/plugins/ic-skills/install.sh --target <target> --link --dry-run 预览，确认无冲突后去掉 --dry-run 安装。
 3. 自检每个技能为一级 <root>/<name>/SKILL.md、无悬空软链接、数量完整（全量 13 个），并提醒我重载会话。
 （完整规则与异常分支见仓库根目录 INSTALL.md。）
 ```
@@ -116,8 +116,8 @@ python3 tools/fe_assist.py calc --fifo-depth 5 --addr-map 0x0F00 512 --bitwidth 
 ### 方式 3：零 Python `install.sh` 一行安装
 
 ```sh
-git clone https://git.ixinb.com/xinb/ic-skills.git ~/.local/share/ic-skills
-sh ~/.local/share/ic-skills/install.sh --target dsh,opencode --link
+git clone https://github.com/xinbyte/dsh-xplugin.git ~/.local/share/ic-skills
+sh ~/.local/share/ic-skills/plugins/ic-skills/install.sh --target dsh,opencode --link
 ```
 
 更多常用参数：

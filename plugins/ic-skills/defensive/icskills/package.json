@@ -31,11 +31,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://git.ixinb.com/xinb/ic-skills.git"
+    "url": "git+https://github.com/xinbyte/dsh-xplugin.git",
+    "directory": "plugins/ic-skills/defensive/icskills"
   },
   "homepage": "https://sinkagi.com/zh/ic-skills/",
   "bugs": {
-    "url": "https://git.ixinb.com/xinb/ic-skills/issues"
+    "url": "https://github.com/xinbyte/dsh-xplugin/issues"
   },
   "author": "xinb",
   "keywords": [

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // 把 dist/ 里的插件 tarball 发布到 npm 官方源（registry.npmjs.org）。
-// 与 publish-packages.mjs（Gitea）互不影响：这里不重写包名、不加 scope，
+// 与 publish-packages.mjs 互不影响：这里不重写包名、不加 scope，
 // 直接发布 npm pack 生成的 tarball，保证 registry 上的内容与 dist 完全一致。
 
 import { execFileSync } from 'node:child_process'

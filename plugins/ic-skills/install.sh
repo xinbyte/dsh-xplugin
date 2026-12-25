@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Zero-Python POSIX shell installer for https://git.ixinb.com/xinb/ic-skills
+# Zero-Python POSIX shell installer for https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills
 #
 # Natively installs synchronized skill bundles into user-level or project-level
 # directories for DeepSeek Harness (dsh), OpenCode (opencode), shared Agent

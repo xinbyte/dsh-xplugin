@@ -78,7 +78,6 @@ for (const entry of readdirSync(pluginsRoot, { withFileTypes: true }).sort((a, b
 const FORBIDDEN_LITERALS = [
   { label: '内网 IP', value: ['192', '168', '2', '222'].join('.') },
   { label: '宿主私有路径', value: ['', 'data', 'dsh', 'home', ''].join('/') },
-  { label: 'Gitea 令牌路径', value: ['', 'data', 'dsh', 'home', '.gitea-token'].join('/') },
 ]
 const IGNORED_DIRS = new Set(['.git', 'dist', 'node_modules', '.tmp', 'tmp'])
 const TEXT_EXT_RE = /\.(?:mjs|cjs|js|ts|json|md|yml|yaml|sh|svg|css|txt)$/i

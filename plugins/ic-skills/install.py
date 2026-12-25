@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional legacy Python fallback installer for https://git.ixinb.com/xinb/ic-skills.
+"""Optional legacy Python fallback installer for https://github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills.
 
 Prefer the zero-Python POSIX installer `sh install.sh` or the Agent-guided prompt
 in `INSTALL.md`. This script keeps parity with `install.sh` for environments that

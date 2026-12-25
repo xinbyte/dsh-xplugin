@@ -1,6 +1,6 @@
 # 贡献指南（CONTRIBUTING）
 
-感谢贡献 `git.ixinb.com/xinb/ic-skills`！所有变更必须同时满足**人类极易读**、**AI 零歧义**与**CI 确定性可验证**三大标准。
+感谢贡献 `github.com/xinbyte/dsh-xplugin/tree/main/plugins/ic-skills`！所有变更必须同时满足**人类极易读**、**AI 零歧义**与**CI 确定性可验证**三大标准。
 
 ## 1. 范围与协议红线
 - **仅接受数字 IC 前端设计全流程相关内容**。PR 不得引入后端物理设计（P&R/CTS/STA Signoff/DRC/LVS）、纯模拟/AMS、或仿真/UVM Testbench 技能。
