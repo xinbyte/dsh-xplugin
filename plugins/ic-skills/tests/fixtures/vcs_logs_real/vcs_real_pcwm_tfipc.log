@@ -1,0 +1,17 @@
+Chronologic VCS (TM)
+       Version W-2024.09-SP1_Full64 -- Wed Dec 23 00:41:03 2026
+Parsing design file 'real_warn_pcwm.sv'
+Top Level Modules:
+Lint-[TFIPC-L] Too few instance port connections
+real_warn_pcwm.sv, 5
+real_warn_pcwm, "sub_p u_sub( .d_i (wide_i),  .q_o (y_o));"
+  The above instance has fewer port connections than the module definition,
+  There are 3 port(s) in module "sub_p" definition, but only 2 port connect(s)
+  in the instance.
+Lint-[PCWM-L] Port connection width mismatch
+real_warn_pcwm.sv, 5
+"sub_p u_sub( .d_i (wide_i),  .q_o (y_o));"
+  The following 16-bit expression is connected to 8-bit port "d_i" of module 
+  "sub_p", instance "u_sub".
+  Expression: wide_i
+CPU time: .672 seconds to compile + .568 seconds to elab + .267 seconds to link

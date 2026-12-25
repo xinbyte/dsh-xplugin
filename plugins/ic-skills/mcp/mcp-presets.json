@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "description": "Recommended MCP Server presets for digital IC front-end workflows (Air-gapped compatible via local stdio).",
+  "mcpServers": {
+    "naja-scope": {
+      "command": "naja-scope-mcp",
+      "args": [],
+      "env": {
+        "NAJA_SCOPE_ENABLE_PYTHON": "0"
+      },
+      "license": "Apache-2.0",
+      "air_gapped_notes": "Install from internal PyPI mirror (pip install naja-scope; optional schematic extra: naja-scope[schematic]). Keep NAJA_SCOPE_ENABLE_PYTHON=0 in shared environments.",
+      "recommended_skills": [
+        "fe-spec-arch",
+        "fe-cdc-rdc-review",
+        "fe-review-handoff"
+      ]
+    },
+    "corvidex-mcp": {
+      "command": "corvidex-mcp",
+      "args": [],
+      "env": {},
+      "license": "MIT",
+      "air_gapped_notes": "Use official air-gapped GitHub release bundle (embedded sqlite-vec models + wheelhouse) and optional Veridian SV LSP.",
+      "recommended_skills": [
+        "fe-spec-arch",
+        "fe-rtl-design",
+        "fe-soc-integrate"
+      ]
+    },
+    "pyipxact-de": {
+      "command": "pyipxact-de-mcp",
+      "args": [],
+      "env": {},
+      "license": "Apache-2.0",
+      "air_gapped_notes": "Install pyipxact-de >= 0.3.0 from internal mirror for IEEE 1685 IP-XACT schema validation and memory-map inspection.",
+      "recommended_skills": [
+        "fe-csr-rdl",
+        "fe-soc-integrate"
+      ]
+    },
+    "vivado-mcp": {
+      "command": "vivado-mcp",
+      "args": [],
+      "env": {},
+      "license": "Apache-2.0",
+      "air_gapped_notes": "Optional for ASIC-to-FPGA prototyping only. Verify local Vivado version compatibility with `vivado-mcp doctor`.",
+      "recommended_skills": [
+        "fe-lint-gate",
+        "fe-sdc-intent"
+      ]
+    }
+  }
+}

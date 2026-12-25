@@ -1,0 +1,82 @@
+{
+  "name": "ic-skills",
+  "version": "1.2.0",
+  "description": "数字 IC 前端设计全流程 Agent Skills：单一 npm 包原生兼容 Claude Code、Cursor、Antigravity、Codex、OpenCode 与 DeepSeek Harness (DSH)。",
+  "type": "module",
+  "bin": {
+    "ic-skills": "./bin/ic-skills.mjs"
+  },
+  "exports": {
+    ".": "./adapters/opencode.mjs",
+    "./dsh": "./adapters/dsh.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "skills/",
+    "shared/",
+    "primitives/",
+    "engine/",
+    "tools/",
+    "mcp/",
+    "adapters/",
+    "bin/",
+    "install.sh",
+    "INSTALL.md",
+    "plugin.json",
+    ".claude-plugin/",
+    "cordis.patch.yml",
+    "skills-manifest.json",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "dependencies": {},
+  "peerDependencies": {
+    "@opencode/plugin": "^2.6.7",
+    "@deepseek-ai/cordis": "^4.2.1"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "scripts": {
+    "verify": "node scripts/verify-npm-compat.mjs",
+    "test": "node scripts/verify-npm-compat.mjs"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://git.ixinb.com/xinb/ic-skills.git"
+  },
+  "homepage": "https://sinkagi.com/zh/ic-skills/",
+  "bugs": {
+    "url": "https://git.ixinb.com/xinb/ic-skills/issues"
+  },
+  "author": "xinb",
+  "keywords": [
+    "ic",
+    "digital-ic",
+    "frontend-design",
+    "agent-skills",
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "codex",
+    "opencode",
+    "deepseek-harness",
+    "dsh-plugin"
+  ]
+}

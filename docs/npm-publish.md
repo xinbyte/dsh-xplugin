@@ -21,13 +21,19 @@
 | `dsh-gitea-cli` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
 | `dsh-ssh-key-guard` | 0.6.0 | 已发布（随包附带 CHANGELOG） |
 | `dsh-terminal-appearance` | 0.2.0 | 已发布（随包附带 CHANGELOG） |
+| `ic-skills` | 1.2.0 | 已发布（2026-12-25；单 npm 包多 Agent 插件封装，随包附带 CHANGELOG） |
 
-四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
+`ic-skills` 也是 DSH bundle，其 `cordis.patch.yml` 声明 `ic-skills/dsh`；其余四个包都是无 scope 的公开包，包名与 `cordis.patch.yml` 的 bundle 名一致，发布后
 `dsh plugin add <包名>` 可直接按名字安装。仓库侧已经准备好发布脚本、LICENSE 和
 `keywords`，`--dry-run` 全绿。`dsh-gitea-cli` 仅支持 Linux x64（`os: linux`、`cpu: x64`、
 `dsh.bundle.platforms: [linux]`）；仓库和 Gitea 包均可在 `https://git.ixinb.com` 公网访问。
 首次发布时 npm 可能先显示 `0.0.0-stage` 占位版本，真实版本处理完成后会自动上线；
 以 `npm view <包名> version` 为准。
+
+### `ic-skills` 防御性占位包（2026-12-25）
+
+- `icskill@1.2.0` 已发布：它通过 `dependencies: { "ic-skills": "1.2.0" }` 真正依赖主包，并在 README 中标明是官方防混淆占位包，入口转发主包的 OpenCode/DSH 入口。
+- `icskills`、`ic-skill` 无 scope 名称被 npm 以 `403 Package name too similar` 拒绝（分别与 `ic-skills`、`icskill` 相似）；npm 建议必要时使用 `@xinbyte/icskills`、`@xinbyte/ic-skill`。本地包目录保留在 `plugins/ic-skills/defensive/`，无 scope 的相似名由 npm 策略阻止他人抢占。
 
 ## 1. 一次性准备
 
@@ -161,7 +167,7 @@ Trusted publishing 时不要给脚本传 `NPM_TOKEN`，npm 会用 OIDC 换短时
 
 ## 8. 发布清单
 
-- [ ] 四个包的 `version` 已 bump，README 版本表同步
+- [ ] 五个包的 `version` 已 bump，README 版本表同步
 - [ ] `npm run build` 通过，`dist/manifest.json` 与源码版本一致
 - [ ] `node scripts/publish-npmjs.mjs --dry-run` 全绿
 - [ ] 工作区无未提交改动（`git status`）

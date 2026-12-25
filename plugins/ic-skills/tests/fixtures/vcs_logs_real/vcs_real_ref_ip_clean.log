@@ -1,0 +1,11 @@
+Chronologic VCS (TM)
+       Version W-2024.09-SP1_Full64 -- Wed Dec 23 00:40:46 2026
+Parsing design file '<REPO>/primitives/prim_rst_sync.sv'
+Parsing design file '<REPO>/primitives/prim_icg.sv'
+Parsing design file '<REPO>/primitives/prim_flop_2sync.sv'
+Parsing design file '<REPO>/primitives/prim_fifo_async.sv'
+Parsing design file '<REPO>/primitives/prim_skid_buf.sv'
+Parsing design file '<REPO>/examples/fe_axi_csr_cdc_bridge/rtl/fe_axi_csr_cdc_bridge.sv'
+Top Level Modules:
+CPU time: .582 seconds to compile
+Verdi KDB elaboration done and the database successfully generated

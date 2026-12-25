@@ -1,0 +1,11 @@
+Chronologic VCS (TM)
+       Version W-2024.09-SP1_Full64 -- Wed Dec 23 00:39:36 2026
+Parsing design file '<REPO>/tests/fixtures/bad_rtl/bad_02_width_trunc.sv'
+Top Level Modules:
+Lint-[CAWM-L] Width mismatch
+<REPO>/tests/fixtures/bad_rtl/bad_02_width_trunc.sv, 7
+  Continuous assignment width mismatch
+  4 bits (lhs) versus 8 bits (rhs).
+  Source info: assign sum_o = (a_i + b_i);  
+
+CPU time: .565 seconds to compile + .437 seconds to elab + .407 seconds to link

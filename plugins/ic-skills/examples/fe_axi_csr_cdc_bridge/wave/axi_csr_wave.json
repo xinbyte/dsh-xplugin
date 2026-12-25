@@ -1,0 +1,16 @@
+{
+  "signal": [
+    { "name": "clk_cfg_i",        "wave": "p........" },
+    { "name": "s_axil_awvalid_i", "wave": "010......" },
+    { "name": "s_axil_awready_o", "wave": "1.0...1.." },
+    { "name": "s_axil_wvalid_i",  "wave": "0.10....." },
+    { "name": "s_axil_wready_o",  "wave": "1..0..1.." },
+    { "name": "s_axil_bvalid_o",  "wave": "0...10..." },
+    { "name": "s_axil_bready_i",  "wave": "1...01..." },
+    {},
+    { "name": "cmd_fifo_wvalid",  "wave": "0..10...." },
+    { "name": "cmd_fifo_wready",  "wave": "1........" }
+  ],
+  "head": { "text": "AXI4-Lite Write -> Async Command FIFO (clk_cfg_i, 200 MHz)", "tick": 0 },
+  "foot": { "text": "Independent AW/W capture; bvalid asserted only after both AW and W accepted" }
+}

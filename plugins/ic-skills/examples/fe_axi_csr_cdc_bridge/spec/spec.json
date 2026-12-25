@@ -1,0 +1,51 @@
+{
+  "module": "fe_axi_csr_cdc_bridge",
+  "version": "1.1.0",
+  "parameters": [
+    { "name": "DATA_WIDTH", "type": "int unsigned", "default": 32 },
+    { "name": "ADDR_WIDTH", "type": "int unsigned", "default": 8 },
+    { "name": "FIFO_ADDR_W", "type": "int unsigned", "default": 3 }
+  ],
+  "clocks": [
+    { "name": "clk_cfg_i", "freq_mhz": 200, "role": "primary" },
+    { "name": "clk_core_i", "freq_mhz": 500, "role": "primary" }
+  ],
+  "resets": [
+    { "name": "rst_cfg_ni", "polarity": "active_low", "async": true, "sync_bridge": "prim_rst_sync" },
+    { "name": "rst_core_ni", "polarity": "active_low", "async": true, "sync_bridge": "prim_rst_sync" }
+  ],
+  "timing_contract": {
+    "producer_cycle": 0,
+    "visible_cycle": 1,
+    "consumer_cycle": 1,
+    "pipeline_delay_cycles": 1,
+    "reset_valid_value": 0
+  },
+  "ports": [
+    { "name": "scan_en_i", "direction": "input", "width": 1, "clock_domain": "async", "handshake": "static" },
+    { "name": "s_axil_awvalid_i", "direction": "input", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_awready_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_awaddr_i", "direction": "input", "width": "ADDR_WIDTH", "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_wvalid_i", "direction": "input", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_wready_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_wdata_i", "direction": "input", "width": "DATA_WIDTH", "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_wstrb_i", "direction": "input", "width": 4, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_bvalid_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_bready_i", "direction": "input", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_bresp_o", "direction": "output", "width": 2, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_arvalid_i", "direction": "input", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_arready_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_araddr_i", "direction": "input", "width": "ADDR_WIDTH", "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_rvalid_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_rready_i", "direction": "input", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_rdata_o", "direction": "output", "width": "DATA_WIDTH", "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "s_axil_rresp_o", "direction": "output", "width": 2, "clock_domain": "clk_cfg_i", "handshake": "valid_ready" },
+    { "name": "irq_o", "direction": "output", "width": 1, "clock_domain": "clk_cfg_i", "handshake": "static" },
+    { "name": "m_cmd_valid_o", "direction": "output", "width": 1, "clock_domain": "clk_core_i", "handshake": "valid_ready" },
+    { "name": "m_cmd_ready_i", "direction": "input", "width": 1, "clock_domain": "clk_core_i", "handshake": "valid_ready" },
+    { "name": "m_cmd_data_o", "direction": "output", "width": "DATA_WIDTH", "clock_domain": "clk_core_i", "handshake": "valid_ready" },
+    { "name": "s_rsp_valid_i", "direction": "input", "width": 1, "clock_domain": "clk_core_i", "handshake": "valid_ready" },
+    { "name": "s_rsp_ready_o", "direction": "output", "width": 1, "clock_domain": "clk_core_i", "handshake": "valid_ready" },
+    { "name": "s_rsp_data_i", "direction": "input", "width": "DATA_WIDTH", "clock_domain": "clk_core_i", "handshake": "valid_ready" }
+  ]
+}

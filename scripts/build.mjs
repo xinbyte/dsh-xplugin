@@ -318,7 +318,15 @@ function checkFilesField(packageFiles, packedPaths, plugin) {
 function packPlugin(plugin) {
   const start = Date.now()
   const { name, version } = plugin.pkg
-  const required = ['package.json', 'cordis.patch.yml', 'lib/index.js', 'README.md']
+  const rawDshExport = plugin.pkg.exports?.['./dsh']
+  const dshExport =
+    typeof rawDshExport === 'string'
+      ? rawDshExport
+      : typeof rawDshExport?.default === 'string'
+        ? rawDshExport.default
+        : undefined
+  const dshEntry = dshExport ? dshExport.replace(/^\.\//, '') : 'lib/index.js'
+  const required = ['package.json', 'cordis.patch.yml', dshEntry, 'README.md']
   const missing = required.filter((path) => !existsSync(join(plugin.dir, path)))
   if (missing.length > 0) fail(`插件 ${name} 缺少必需文件，无法打包：\n  - ${missing.join('\n  - ')}`)
 

@@ -1,0 +1,28 @@
+{
+  "module": "sample_stream_pipe",
+  "version": "1.0.0",
+  "parameters": [
+    { "name": "DATA_WIDTH", "type": "int unsigned", "default": 32 }
+  ],
+  "clocks": [
+    { "name": "clk_i", "freq_mhz": 500, "role": "primary" }
+  ],
+  "resets": [
+    { "name": "rst_ni", "polarity": "active_low", "async": true, "sync_bridge": "prim_rst_sync" }
+  ],
+  "timing_contract": {
+    "producer_cycle": 0,
+    "visible_cycle": 1,
+    "consumer_cycle": 1,
+    "pipeline_delay_cycles": 1,
+    "reset_valid_value": 0
+  },
+  "ports": [
+    { "name": "s_valid_i", "direction": "input", "width": 1, "clock_domain": "clk_i", "handshake": "valid_ready" },
+    { "name": "s_ready_o", "direction": "output", "width": 1, "clock_domain": "clk_i", "handshake": "valid_ready" },
+    { "name": "s_data_i", "direction": "input", "width": "DATA_WIDTH", "clock_domain": "clk_i", "handshake": "valid_ready" },
+    { "name": "m_valid_o", "direction": "output", "width": 1, "clock_domain": "clk_i", "handshake": "valid_ready" },
+    { "name": "m_ready_i", "direction": "input", "width": 1, "clock_domain": "clk_i", "handshake": "valid_ready" },
+    { "name": "m_data_o", "direction": "output", "width": "DATA_WIDTH", "clock_domain": "clk_i", "handshake": "valid_ready" }
+  ]
+}

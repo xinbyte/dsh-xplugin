@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+package:
+  name: sample_soc_subsys
+  authors:
+    - "Front-End Team <fe@ixinb.com>"
+
+dependencies:
+  # Pin exact commits or semver tags; commit Bender.lock for reproducibility.
+  # common_cells: { git: "https://github.com/pulp-platform/common_cells.git", version: "1.31.0" }
+
+sources:
+  - include_dirs:
+      - rtl/include
+    files:
+      - primitives/prim_icg.sv
+      - primitives/prim_flop_2sync.sv
+      - primitives/prim_pulse_sync.sv
+      - primitives/prim_rst_sync.sv
+      - primitives/prim_skid_buf.sv
+      - primitives/prim_fifo_sync.sv
+      - primitives/prim_fifo_async.sv
+      - primitives/prim_rr_arbiter.sv
+      # - rtl/sample_soc_top.sv

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# IEEE 1801 UPF 2.1 Front-End Power Intent Template
+
+upf_version 2.1
+
+# 1. Supply sets (Always-On and Switchable Core)
+create_supply_set ss_aon
+create_supply_set ss_core
+
+# 2. Power domains aligned strictly with RTL hierarchy
+create_power_domain PD_TOP -include_scope \
+  -supply {primary ss_aon}
+
+create_power_domain PD_CORE \
+  -elements {u_core_subsys} \
+  -supply {primary ss_core}
+
+# 3. Isolation strategy: clamp switchable->AON outputs to safe inactive value
+set_isolation iso_core_out \
+  -domain PD_CORE \
+  -source ss_core \
+  -sink ss_aon \
+  -applies_to outputs \
+  -clamp_value 0 \
+  -isolation_signal u_pmu/core_iso_en_o \
+  -isolation_sense high \
+  -location parent
+
+# 4. Retention policy (update elements if architectural state must survive power-off)
+set_retention ret_core_cfg \
+  -domain PD_CORE \
+  -retention_supply_set ss_aon \
+  -save_signal {u_pmu/core_save_o high} \
+  -restore_signal {u_pmu/core_restore_o high}
+
+# 5. Modern power states (replaces legacy create_pst)
+add_power_state ss_aon \
+  -state ON  {-supply_expr {power == {FULL_ON 0.8} && ground == {FULL_ON 0.0}}}
+
+add_power_state ss_core \
+  -state ON  {-supply_expr {power == {FULL_ON 0.8} && ground == {FULL_ON 0.0}}} \
+  -state OFF {-supply_expr {power == {OFF}         && ground == {FULL_ON 0.0}}}

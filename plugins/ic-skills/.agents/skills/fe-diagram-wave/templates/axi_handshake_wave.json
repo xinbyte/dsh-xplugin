@@ -1,0 +1,16 @@
+{
+  "signal": [
+    { "name": "clk_i",     "wave": "p......." },
+    { "name": "rst_ni",    "wave": "01......" },
+    {},
+    { "name": "s_valid_i", "wave": "0.1...0." },
+    { "name": "s_ready_o", "wave": "1...01.." },
+    { "name": "s_data_i",  "wave": "x.3.4.x.", "data": ["D0", "D1"] },
+    {},
+    { "name": "m_valid_o", "wave": "0..1..0." },
+    { "name": "m_ready_i", "wave": "1..01..." },
+    { "name": "m_data_o",  "wave": "x..3.4x.", "data": ["D0", "D1"] }
+  ],
+  "head": { "text": "1-Deep Skid Buffer Handshake (spec.json v1.0.0)", "tick": 0 },
+  "foot": { "text": "D1 captured in skid when s_valid_i & s_ready_o & !m_ready_i" }
+}

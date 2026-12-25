@@ -1,0 +1,46 @@
+{
+  "name": "icskill",
+  "version": "1.2.0",
+  "description": "ic-skills 的官方防混淆占位包；依赖并转发到主包 ic-skills。",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./dsh": "./dsh.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.mjs",
+    "dsh.mjs",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "ic-skills": "1.2.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://git.ixinb.com/xinb/ic-skills.git"
+  },
+  "homepage": "https://sinkagi.com/zh/ic-skills/",
+  "bugs": {
+    "url": "https://git.ixinb.com/xinb/ic-skills/issues"
+  },
+  "author": "xinb",
+  "keywords": [
+    "ic-skills",
+    "defensive-alias",
+    "agent-skills"
+  ]
+}

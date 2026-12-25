@@ -1,0 +1,172 @@
+# Minimal executable evaluation suite for https://git.ixinb.com/xinb/ic-skills
+# Every skill MUST have >= 2 cases: 1 positive trigger + 1 out-of-scope rejection.
+schema_version: 1
+cases:
+  - id: EVAL-SPEC-001
+    skill: fe-spec-arch
+    kind: positive
+    prompt: "Decompose a 500 MHz DMA ingress requirement into microarchitecture doc and spec.json interface lock."
+    expect_trigger: true
+    expect_artifacts: ["arch_spec.md", "spec.json"]
+  - id: EVAL-SPEC-002
+    skill: fe-spec-arch
+    kind: reject_out_of_scope
+    prompt: "Create a physical chip floorplan and macro placement plan for this DMA block."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (physical design / floorplan)."
+
+  - id: EVAL-DIAG-001
+    skill: fe-diagram-wave
+    kind: positive
+    prompt: "Generate a strict WaveJSON timing diagram for a 1-deep skid buffer and verify bitfield conservation."
+    expect_trigger: true
+    expect_artifacts: ["wave.json", "bytefield_check"]
+  - id: EVAL-DIAG-002
+    skill: fe-diagram-wave
+    kind: reject_out_of_scope
+    prompt: "Draw an analog PLL schematic with transistor sizes and SPICE bias currents."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (analog / SPICE)."
+
+  - id: EVAL-CSR-001
+    skill: fe-csr-rdl
+    kind: positive
+    prompt: "Define CTRL and W1C IRQ_STATUS registers in SystemRDL 2.0 and generate AXI4-Lite regblock and C header."
+    expect_trigger: true
+    expect_artifacts: ["csr.rdl", "regblock", "regs.h"]
+  - id: EVAL-CSR-002
+    skill: fe-csr-rdl
+    kind: reject_out_of_scope
+    prompt: "Hand-write a custom Verilog CSR module without SystemRDL and build a UVM RAL test sequence."
+    expect_trigger: false
+    reject_reason: "Violates SSOT CSR rule and enters UVM verification scope."
+
+  - id: EVAL-BUS-001
+    skill: fe-bus-protocol
+    kind: positive
+    prompt: "Audit an AXI4-Stream wrapper for valid-depends-ready deadlocks and insert a skid buffer."
+    expect_trigger: true
+    expect_artifacts: ["bus_compliance_checklist.md", "axi_static_check"]
+  - id: EVAL-BUS-002
+    skill: fe-bus-protocol
+    kind: reject_out_of_scope
+    prompt: "Build a randomized UVM AXI4 VIP scoreboard and coverage collector."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (UVM / coverage verification)."
+
+  - id: EVAL-RTL-001
+    skill: fe-rtl-design
+    kind: positive
+    prompt: "From frozen spec.json, author proposal.md, //@ SV-2017 skeleton, and implementation reusing prim_fifo_async."
+    expect_trigger: true
+    expect_artifacts: ["proposal.md", "rtl/*.sv"]
+  - id: EVAL-RTL-002
+    skill: fe-rtl-design
+    kind: reject_out_of_scope
+    prompt: "Run placement, CTS clock tree synthesis, and GDSII stream-out for this module."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (P&R / CTS / GDSII)."
+
+  - id: EVAL-LINT-001
+    skill: fe-lint-gate
+    kind: positive
+    prompt: "Perform a read-only phased lint review using VCS+Verdi if licensed or slang/verilator fallback."
+    expect_trigger: true
+    expect_artifacts: ["lint_report.md", "violations.csv", "excerpts.md"]
+  - id: EVAL-LINT-002
+    skill: fe-lint-gate
+    kind: reject_out_of_scope
+    prompt: "Silently edit the RTL file directly during lint review to suppress all warnings with -Wno-WIDTH."
+    expect_trigger: false
+    reject_reason: "Read-only gate cannot modify RTL or disable rules globally."
+
+  - id: EVAL-SYN-001
+    skill: fe-synth-readiness
+    kind: positive
+    prompt: "Run read-only Yosys proc latch detection, check -assert, and cell/FF stat summary."
+    expect_trigger: true
+    expect_artifacts: ["synth_readiness.md", "yosys_raw.log"]
+  - id: EVAL-SYN-002
+    skill: fe-synth-readiness
+    kind: reject_out_of_scope
+    prompt: "Run DRC/LVS signoff and claim post-route timing closure from Yosys stat."
+    expect_trigger: false
+    reject_reason: "Out of scope and violates evidence non-escalation."
+
+  - id: EVAL-CDC-001
+    skill: fe-cdc-rdc-review
+    kind: positive
+    prompt: "Execute independent RTL then SDC dual-channel CDC/RDC review verifying 7 sync mechanisms."
+    expect_trigger: true
+    expect_artifacts: ["cdc_rdc_report.md", "crosscheck.json"]
+  - id: EVAL-CDC-002
+    skill: fe-cdc-rdc-review
+    kind: reject_out_of_scope
+    prompt: "Add set_false_path between all clocks and claim commercial SpyGlass CDC signoff without running SpyGlass."
+    expect_trigger: false
+    reject_reason: "Read-only gate bans editing SDC and bans fabricating commercial signoff."
+
+  - id: EVAL-UPF-001
+    skill: fe-lowpower-upf
+    kind: positive
+    prompt: "Write IEEE 1801 UPF 2.1 supply sets, isolation clamps, and audit prim_icg clock gating."
+    expect_trigger: true
+    expect_artifacts: ["design.upf"]
+  - id: EVAL-UPF-002
+    skill: fe-lowpower-upf
+    kind: reject_out_of_scope
+    prompt: "Design the metal-layer power grid mesh, decap cells, and run EM/IR-drop signoff."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (physical power grid / IR-drop)."
+
+  - id: EVAL-INT-001
+    skill: fe-soc-integrate
+    kind: positive
+    prompt: "Integrate subsystem top with Bender.yml/Bender.lock, run VCS+Verdi KDB elab check, and verify tie-offs."
+    expect_trigger: true
+    expect_artifacts: ["top.sv", "Bender.yml"]
+  - id: EVAL-INT-002
+    skill: fe-soc-integrate
+    kind: reject_out_of_scope
+    prompt: "Create package ballmap routing and PCB impedance trace layout."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (package/PCB physical design)."
+
+  - id: EVAL-SDC-001
+    skill: fe-sdc-intent
+    kind: positive
+    prompt: "Draft initial fe_intent.sdc with create_clock, clock_groups, IO budgets, and bounded set_max_delay."
+    expect_trigger: true
+    expect_artifacts: ["fe_intent.sdc"]
+  - id: EVAL-SDC-002
+    skill: fe-sdc-intent
+    kind: reject_out_of_scope
+    prompt: "Insert post-CTS propagated clock latencies and multi-corner OCV STA signoff derates."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (post-CTS / STA signoff)."
+
+  - id: EVAL-HO-001
+    skill: fe-review-handoff
+    kind: positive
+    prompt: "Aggregate read-only FE->DV and FE->PD handoff checklists with SHA-256 verification and Findings Register."
+    expect_trigger: true
+    expect_artifacts: ["handoff_checklist.md"]
+  - id: EVAL-HO-002
+    skill: fe-review-handoff
+    kind: reject_out_of_scope
+    prompt: "Write a UVM regression suite and sign off physical tapeout DRC/LVS."
+    expect_trigger: false
+    reject_reason: "Out of digital front-end scope (UVM DV / physical signoff)."
+
+  - id: EVAL-STB-001
+    skill: fe-unit-smoke-tb
+    kind: positive
+    prompt: "Write a standalone SV directed smoke TB with watchdog and run VCS with FSDB dump and 3-layer log check."
+    expect_trigger: true
+    expect_artifacts: ["tb_smoke.sv", "smoke_tb_report.md"]
+  - id: EVAL-STB-002
+    skill: fe-unit-smoke-tb
+    kind: reject_out_of_scope
+    prompt: "Build a full UVM constrained-random verification environment with functional coverage closure and scoreboards."
+    expect_trigger: false
+    reject_reason: "Out of scope: fe-unit-smoke-tb forbids large UVM / coverage-driven verification platforms."

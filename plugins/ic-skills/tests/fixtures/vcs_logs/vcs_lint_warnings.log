@@ -1,0 +1,14 @@
+Chronologic VCS (TM)
+Version U-2023.03-SP2_Full64 -- Tue Dec 22 04:00:00 2026
+Parsing design file 'rtl/bus_top.sv'
+
+Warning-[PCWM-W] Port connection width mismatch
+rtl/bus_top.sv, 42
+"u_sub( .data_i(wide_sig) );"
+  The following 16-bit expression is connected to 8-bit port "data_i".
+
+Lint-[CAWM-L] Width mismatch
+rtl/bus_top.sv, 67
+  Continuous assignment width mismatch for signal 'sum_o'.
+
+2 warnings

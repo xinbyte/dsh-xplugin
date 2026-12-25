@@ -1,0 +1,50 @@
+name: ic-skills CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate-and-unit-test:
+    name: Repo Validation, Zero-Drift Sync & Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate repository invariants (strict 13 skills)
+        run: python3 tools/validate_repo.py --require-all-skills
+
+      - name: Check multi-target mirror drift (1-byte strict)
+        run: python3 tools/sync_targets.py --check
+
+      - name: Run zero-dependency engine & tool unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify zero-Python POSIX installer
+        run: |
+          sh -n install.sh
+          sh install.sh --list
+          sh install.sh --target all --dry-run
+          sh install.sh --target dsh,opencode --link --dry-run
+
+  oss-eda-primitive-regression:
+    name: OSS EDA Primitive & Negative Fixture Regression
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Verilator and Yosys
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq verilator yosys
+
+      - name: Run golden primitives and negative RTL checks
+        run: python3 tools/run_primitive_checks.py

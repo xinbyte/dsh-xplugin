@@ -1,0 +1,10 @@
+# Rules: fe-diagram-wave
+
+Authority: `RULES.md` > `SKILL.md` > `references/` & `templates/`. Rule IDs are permanent and never reused.
+
+- **FE-DIAG-001 Strict WaveJSON syntax**: MUST emit strict JSON (double quotes, no trailing commas, no JSONC comments) compatible with `wavejson-render` v3.0.0 and `wavedrom-cli`. Why: comments or loose JS syntax break deterministic offline rendering. Check: `python3 -m json.tool <file>.json` exits 0.
+- **FE-DIAG-002 Bitfield width conservation**: MUST verify that the sum of all field widths in every `bytefield-svg` / register diagram strictly equals the declared register/word width (e.g., 32 or 64 bits). Why: silent 1-bit overlaps or gaps corrupt hardware-software contracts. Check: width sum verified by Python script before delivery.
+- **FE-DIAG-003 Diagram is not an interface contract**: MUST accompany timing waveforms with textual or `spec.json` acceptance, stall, and reset rules. Why: a single waveform picture cannot specify every corner case. Check: caption references exact `spec.json` or `arch_spec.md` section.
+- **FE-DIAG-004 Tool availability honesty**: MUST probe `wavejson-render`, `wavedrom-cli`, `bytefield-svg`, `rtlview`, and `netlistsvg` with `engine/env_probe.py`; if a renderer is missing, emit the validated source file (`.json`/`.yaml`/`.edn`) and mark PNG/SVG rendering as `MISSING_TOOL / NOT_RUN`. Why: never fabricate rendered artifacts. Check: tool status line matches `env_probe.py` output.
+- **FE-DIAG-005 Schematic view grounding**: MUST derive `RTLView` v1.2 YAML or `netlistsvg` JSON from actual elaborated RTL (`yosys write_json`) or frozen `spec.json`, never hallucinating nonexistent ports or modules. Why: stale or invented schematics mislead design reviews. Check: module/port names cross-checked against RTL or `spec.json`.
+- **FE-DIAG-006 Editable source beside exports**: MUST keep source `.json`/`.yaml` files committed alongside rendered `.svg`/`.png` outputs. Why: binary-only images cannot be diffed or updated in PRs. Check: every rendered asset has a sibling source file.

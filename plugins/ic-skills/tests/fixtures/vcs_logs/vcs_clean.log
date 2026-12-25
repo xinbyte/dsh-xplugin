@@ -1,0 +1,10 @@
+Chronologic VCS (TM)
+Version U-2023.03-SP2_Full64 -- Tue Dec 22 04:00:00 2026
+Parsing design file 'primitives/prim_skid_buf.sv'
+Top Level Modules:
+       prim_skid_buf
+No TimeScale specified
+Starting vcs inline pass...
+1 module and 0 UDP read.
+recompiling module prim_skid_buf
+CPU time: .12 seconds to compile

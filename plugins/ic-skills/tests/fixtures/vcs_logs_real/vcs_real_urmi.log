@@ -1,0 +1,11 @@
+Chronologic VCS (TM)
+       Version W-2024.09-SP1_Full64 -- Wed Dec 23 00:41:00 2026
+Parsing design file 'real_err_urmi.sv'
+Top Level Modules:
+Error-[URMI] Unresolved modules
+real_err_urmi.sv, 2
+"nonexistent_sub u_bad();"
+  Module definition of above instance is not found in the design.
+
+1 error
+CPU time: .445 seconds to compile

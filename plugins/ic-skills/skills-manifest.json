@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "name": "ic-skills",
+  "version": "1.2.0",
+  "repository": "https://git.ixinb.com/xinb/ic-skills",
+  "homepage": "https://sinkagi.com/zh/ic-skills/",
+  "license": "Apache-2.0",
+  "generated_by": "tools/sync_targets.py",
+  "install": {
+    "prompt": "Clone https://git.ixinb.com/xinb/ic-skills.git, then ask your Agent to follow INSTALL.md (zero Python required).",
+    "git": "git clone https://git.ixinb.com/xinb/ic-skills.git && sh ic-skills/install.sh --target all",
+    "dsh": "sh ic-skills/install.sh --target dsh",
+    "opencode": "sh ic-skills/install.sh --target opencode",
+    "list": "sh ic-skills/install.sh --list"
+  },
+  "targets": {
+    "agents": ".agents/skills",
+    "claude": ".claude/skills",
+    "cursor": ".cursor/rules",
+    "dsh": ".dsh/skills",
+    "opencode": ".opencode/skills"
+  },
+  "skill_count": 13,
+  "skills": [
+    {
+      "name": "fe-bus-protocol",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Design and audit synthesizable AMBA AXI4/AXI4-Lite/AXI4-Stream, APB3/4, AHB/AHB5, CHI, and TileLink 1.7.1 interfaces and adapters against protocol invariants.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "slang",
+        "verilator",
+        "yosys"
+      ],
+      "source_dir": "skills/fe-bus-protocol",
+      "sha256": "875cd2b9b5a306ca310fd33377889a50fd254fa69eb9b186b8f00eea5a0bf1df",
+      "file_count": 5
+    },
+    {
+      "name": "fe-cdc-rdc-review",
+      "version": "1.0.0",
+      "mode": "read-only",
+      "description": "Strictly read-only dual-channel RTL->SDC CDC/RDC structural pre-signoff verifying 7 sync mechanisms with RTL evidence, reset bridges, and Findings Register.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "slang",
+        "verilator",
+        "naja-scope"
+      ],
+      "source_dir": "skills/fe-cdc-rdc-review",
+      "sha256": "00cb7d9d59f7abe60e6acc4188c898d165b86824939eee4e36fd421fa7c19339",
+      "file_count": 5
+    },
+    {
+      "name": "fe-csr-rdl",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Author Accellera SystemRDL 2.0 single-source-of-truth CSR definitions and generate SV regblocks, C headers, docs, and IP-XACT via PeakRDL without hand-writing CSR RTL.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "peakrdl",
+        "slang",
+        "verilator"
+      ],
+      "source_dir": "skills/fe-csr-rdl",
+      "sha256": "58b78c269793a4969f31c0712dcf5dbef99ba889b5a99fce1fa8431c7d5f4554",
+      "file_count": 4
+    },
+    {
+      "name": "fe-diagram-wave",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Generate and validate digital front-end timing waveforms (wavejson-render v3 / WaveDrom), bitfield diagrams (bytefield-svg), and RTL architecture views (RTLView v1.2 / netlistsvg).",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "verdi",
+        "vericom",
+        "wavejson-render",
+        "wavedrom-cli",
+        "bytefield-svg",
+        "rtlview",
+        "netlistsvg",
+        "yosys"
+      ],
+      "source_dir": "skills/fe-diagram-wave",
+      "sha256": "b87e19984c0505176cd16bcd7e06b9878174bbd1a3772d3852cb397a54f3ba4f",
+      "file_count": 6
+    },
+    {
+      "name": "fe-lint-gate",
+      "version": "1.0.0",
+      "mode": "read-only",
+      "description": "Strictly read-only phased static RTL lint review using slang JSON, verilator SARIF/text, verible-verilog-lint, and commercial SpyGlass reports with SHA-256 integrity checks and Findings Register.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "vcs",
+        "vlogan",
+        "verdi",
+        "vc_static_shell",
+        "spyglass",
+        "slang",
+        "verilator",
+        "verible-verilog-lint"
+      ],
+      "source_dir": "skills/fe-lint-gate",
+      "sha256": "4052e70211fae78de586c5b96013ab5c5811b8339ce880d8a4d364138120acc6",
+      "file_count": 5
+    },
+    {
+      "name": "fe-lowpower-upf",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Author and audit IEEE 1801 UPF 2.1/3.0 front-end power intent (supply sets, power domains, isolation clamps, retention) and RTL ICG clock-gating compliance.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "slang",
+        "verilator"
+      ],
+      "source_dir": "skills/fe-lowpower-upf",
+      "sha256": "ceffa1c0cb8b1f2d3365bd956f781a19bfd616c5f42ae8d7995c9563cb103998",
+      "file_count": 4
+    },
+    {
+      "name": "fe-review-handoff",
+      "version": "1.0.0",
+      "mode": "read-only",
+      "description": "Strictly read-only senior front-end Code Review, documentation aggregation, and OpenTitan-style FE->DV / FE->PD handoff signoff checklist validated by `report_checker.py`.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "vcs",
+        "verdi",
+        "vc_static_shell",
+        "spyglass",
+        "slang",
+        "verilator",
+        "yosys",
+        "naja-scope"
+      ],
+      "source_dir": "skills/fe-review-handoff",
+      "sha256": "3990cd337e8e3af937cee4b27de3620b544e7e3c28fd141420392a3ae5239302",
+      "file_count": 4
+    },
+    {
+      "name": "fe-rtl-design",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Execute two-stage synthesizable SystemVerilog-2017 RTL design (proposal + //@ skeleton, then golden-primitive implementation and self-check against 15 traps).",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "vcs",
+        "vlogan",
+        "verdi",
+        "slang",
+        "verilator",
+        "verible-verilog-lint",
+        "verible-verilog-format",
+        "yosys"
+      ],
+      "source_dir": "skills/fe-rtl-design",
+      "sha256": "9710bc400d9a015d6b2ba8d1622bb171b82cee1c861ca70ab510fb480f7fec44",
+      "file_count": 5
+    },
+    {
+      "name": "fe-sdc-intent",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Author and audit front-end initial SDC timing intent (`create_clock`, generated clocks, clock groups, `set_max_delay -datapath_only`, IO budgets) without coarse `set_false_path` anti-patterns.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "slang",
+        "verilator"
+      ],
+      "source_dir": "skills/fe-sdc-intent",
+      "sha256": "6cd8657912bc4ff4b64cd47e86216df63e4665710c176bcb5dbd27dfd26d6f38",
+      "file_count": 4
+    },
+    {
+      "name": "fe-soc-integrate",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Integrate SoC/subsystem top levels with deterministic Bender/FuseSoC filelists, Emacs verilog-batch-auto wiring, tie-off audits, address-map checks, and pinmux tables.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "vcs",
+        "vlogan",
+        "verdi",
+        "bender",
+        "fusesoc",
+        "emacs",
+        "slang",
+        "verilator",
+        "pyipxact-de"
+      ],
+      "source_dir": "skills/fe-soc-integrate",
+      "sha256": "152151e5b92e214323e3f4489e19ca6dd2d769435b0c721d3f9d734645d45537",
+      "file_count": 4
+    },
+    {
+      "name": "fe-spec-arch",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Decompose requirements into a senior-grade digital IC front-end microarchitecture spec and machine-readable spec.json interface/timing lock before RTL coding.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "naja-scope"
+      ],
+      "source_dir": "skills/fe-spec-arch",
+      "sha256": "75ee01758b5d9b5e8b4c5e54402c8aefb62d775e0627255d83095f684c9e537f",
+      "file_count": 5
+    },
+    {
+      "name": "fe-synth-readiness",
+      "version": "1.0.0",
+      "mode": "read-only",
+      "description": "Strictly read-only pre-synthesis structural gate using Yosys (`proc` latch detection + `check -assert` + `stat` cell/FF/latch/logic-depth summary).",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "yosys",
+        "slang"
+      ],
+      "source_dir": "skills/fe-synth-readiness",
+      "sha256": "d6b8d34b863f979304e98d4a2a05a1de22f7cbc0a1cf2da2f4ecd72ffc48db5b",
+      "file_count": 4
+    },
+    {
+      "name": "fe-unit-smoke-tb",
+      "version": "1.0.0",
+      "mode": "read-write",
+      "description": "Author and execute lightweight, standalone SystemVerilog directed unit smoke testbenches (VCS+FSDB+Verdi Tier 1, Verilator/Icarus Tier 2 fallback) with watchdog and 3-layer log checks; NO UVM or coverage signoff platforms.",
+      "tools_required": [
+        "python3"
+      ],
+      "tools_optional": [
+        "vcs",
+        "verdi",
+        "verilator",
+        "iverilog"
+      ],
+      "source_dir": "skills/fe-unit-smoke-tb",
+      "sha256": "92fc33e45b9834c2f041f1fc98add98366540a336e4925cfc83939e961fa0cbb",
+      "file_count": 5
+    }
+  ]
+}

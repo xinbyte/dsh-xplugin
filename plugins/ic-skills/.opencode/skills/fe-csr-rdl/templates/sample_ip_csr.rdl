@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+// SystemRDL 2.0 Single-Source-of-Truth CSR Example
+
+addrmap sample_ip_csr {
+    name = "Sample IP CSR Map";
+    desc = "32-bit aligned control and status registers. Reserved bits are RAZ/WI.";
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    reg {
+        name = "Control Register";
+        field {
+            name = "enable";
+            desc = "Core enable (quasi-static before start).";
+            sw = rw; hw = r;
+            reset = 1'b0;
+        } en[0:0];
+        field {
+            name = "soft_rst";
+            desc = "Single-cycle software reset pulse.";
+            sw = w; hw = r;
+            singlepulse;
+            reset = 1'b0;
+        } soft_rst[1:1];
+    } CTRL @ 0x00;
+
+    reg {
+        name = "Interrupt Status Register";
+        field {
+            name = "done";
+            desc = "Set by hardware on completion; write 1 to clear (hwset wins tie).";
+            sw = rw; hw = w;
+            onwrite = woclr;
+            hwset;
+            reset = 1'b0;
+        } done[0:0];
+        field {
+            name = "err_overflow";
+            desc = "Sticky FIFO overflow flag.";
+            sw = rw; hw = w;
+            onwrite = woclr;
+            hwset;
+            reset = 1'b0;
+        } err_overflow[1:1];
+    } IRQ_STATUS @ 0x04;
+
+    reg {
+        name = "Version Register";
+        field {
+            name = "major";
+            desc = "IP major version.";
+            sw = r; hw = na;
+            reset = 16'h0001;
+        } major[31:16];
+        field {
+            name = "minor";
+            desc = "IP minor version.";
+            sw = r; hw = na;
+            reset = 16'h0000;
+        } minor[15:0];
+    } VERSION @ 0x08;
+};

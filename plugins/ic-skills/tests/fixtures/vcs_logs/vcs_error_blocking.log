@@ -1,0 +1,10 @@
+Chronologic VCS (TM)
+Version U-2023.03-SP2_Full64 -- Tue Dec 22 04:00:00 2026
+
+Error-[URMI] Unresolved modules
+rtl/soc_top.sv, 118
+"missing_ip u_missing ( );"
+  Module definition of above instance is not found in the design.
+
+1 error
+CPU time: .05 seconds to compile

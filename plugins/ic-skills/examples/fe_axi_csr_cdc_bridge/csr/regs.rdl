@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+// SystemRDL 2.0 Single-Source-of-Truth CSR definition for fe_axi_csr_cdc_bridge
+
+addrmap fe_axi_csr_cdc_bridge_csr {
+    name = "AXI4-Lite CSR + CDC Bridge Register Map";
+    desc = "32-bit aligned CSR space. Reserved bits are RAZ/WI.";
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    reg {
+        name = "CTRL";
+        field {
+            name = "enable";
+            desc = "Enable core FSM command processing (2-FF synced to clk_core_i).";
+            sw = rw; hw = r;
+            reset = 1'b0;
+        } enable[0:0];
+        field {
+            name = "cg_en";
+            desc = "Enable dynamic clock gating inside prim_icg.";
+            sw = rw; hw = r;
+            reset = 1'b1;
+        } cg_en[1:1];
+        field {
+            name = "reserved";
+            desc = "Reserved, read as zero, write ignored.";
+            sw = r; hw = na;
+            reset = 30'h0;
+        } reserved[31:2];
+    } CTRL @ 0x00;
+
+    reg {
+        name = "STATUS";
+        field {
+            name = "cmd_fifo_ready";
+            desc = "Command async FIFO can accept a write beat.";
+            sw = r; hw = w;
+            reset = 1'b1;
+        } cmd_fifo_ready[0:0];
+        field {
+            name = "rsp_fifo_valid";
+            desc = "Response async FIFO holds unread data.";
+            sw = r; hw = w;
+            reset = 1'b0;
+        } rsp_fifo_valid[1:1];
+        field {
+            name = "reserved";
+            desc = "Reserved, read as zero.";
+            sw = r; hw = na;
+            reset = 30'h0;
+        } reserved[31:2];
+    } STATUS @ 0x04;
+
+    reg {
+        name = "CMD_TX";
+        field {
+            name = "data";
+            desc = "32-bit command payload pushed to async command FIFO on write.";
+            sw = w; hw = r;
+            reset = 32'h0;
+        } data[31:0];
+    } CMD_TX @ 0x08;
+
+    reg {
+        name = "RSP_RX";
+        field {
+            name = "data";
+            desc = "32-bit response payload popped from async response FIFO on read.";
+            sw = r; hw = w;
+            reset = 32'h0;
+        } data[31:0];
+    } RSP_RX @ 0x0C;
+
+    reg {
+        name = "IRQ_STATUS";
+        field {
+            name = "rsp_ready_irq";
+            desc = "Sticky response-available interrupt (W1C; hwset wins tie).";
+            sw = rw; hw = w;
+            onwrite = woclr;
+            hwset;
+            reset = 1'b0;
+        } rsp_ready_irq[0:0];
+        field {
+            name = "cmd_drop_irq";
+            desc = "Sticky command write while FIFO full (W1C; hwset wins tie).";
+            sw = rw; hw = w;
+            onwrite = woclr;
+            hwset;
+            reset = 1'b0;
+        } cmd_drop_irq[1:1];
+        field {
+            name = "reserved";
+            desc = "Reserved, read as zero.";
+            sw = r; hw = na;
+            reset = 30'h0;
+        } reserved[31:2];
+    } IRQ_STATUS @ 0x10;
+};
